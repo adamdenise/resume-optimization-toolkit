@@ -1,6 +1,6 @@
 
 /*
- * WORKNELY V7.16.8
+ * WORKNELY V7.16.9
  * Advanced Design & Account Persistence
  *
  * Atomic Resume and Design Persistence
@@ -17,7 +17,7 @@
 import { createClient } from
   "https://esm.sh/@supabase/supabase-js@2";
 
-const VERSION = "7.16.8";
+const VERSION = "7.16.9";
 
 /* SUPABASE CONFIGURATION */
 
@@ -954,10 +954,7 @@ async function createResume(
 
     content,
 
-    design,
-
-    updated_at:
-      new Date().toISOString()
+    design
 
   };
 
@@ -1013,10 +1010,7 @@ async function updateResume(
 
     content,
 
-    design,
-
-    updated_at:
-      new Date().toISOString()
+    design
 
   };
 
@@ -1522,7 +1516,7 @@ if (document.readyState === "loading") {
 }
 
 /*
- * END WORKNELY V7.16.8
+ * END WORKNELY V7.16.9
  *
  * Advanced Design & Account Persistence
  * International SaaS Architecture
