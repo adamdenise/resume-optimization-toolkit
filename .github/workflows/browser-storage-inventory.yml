@@ -1,7 +1,8 @@
 # WORKNELY
 # Browser Storage Inventory
-# Version: 1.0
-# Release: V7.21.6.13.2.1
+# Version: 2.0
+# Release: V7.21.6.13.2.3
+# Storage Key Classification
 # READ ONLY SOURCE AUDIT
 
 name: Worknely Browser Storage Inventory
@@ -11,6 +12,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: worknely-browser-storage-inventory
+  cancel-in-progress: false
 
 jobs:
   storage-inventory:
@@ -23,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Scan browser storage mechanisms
+      - name: Scan and classify browser storage
         shell: bash
         run: |
           python3 <<'PY'
@@ -31,6 +36,9 @@ jobs:
           import subprocess
           from pathlib import Path
           from collections import Counter
+
+          VERSION = "2.0"
+          RELEASE = "V7.21.6.13.2.3"
 
           patterns = {
               "LocalStorage": r"\blocalStorage\b",
@@ -49,14 +57,126 @@ jobs:
               for name, pattern in patterns.items()
           }
 
+          storage_pattern = re.compile(
+              r"\b(localStorage|sessionStorage)"
+              r"\s*\.\s*"
+              r"(getItem|setItem|removeItem|clear|key)"
+              r"\s*\("
+          )
+
+          literal_pattern = re.compile(
+              r"""^\s*(['"])([A-Za-z0-9_.:-]{1,120})\1\s*[,)]"""
+          )
+
+          identifier_pattern = re.compile(
+              r"^\s*([A-Za-z_$][\w$]*)\s*[,)]"
+          )
+
+          constant_pattern = re.compile(
+              r"""\b(?:const|let|var)\s+"""
+              r"""([A-Za-z_$][\w$]*)\s*=\s*"""
+              r"""(['"])([A-Za-z0-9_.:-]{1,120})\2\s*;"""
+          )
+
+          auth_pattern = re.compile(
+              r"\b(persistSession|autoRefreshToken)"
+              r"\s*:\s*(true|false)\b"
+          )
+
           tracked = subprocess.check_output(
               ["git", "ls-files", "-z"]
           ).decode("utf-8").split("\0")
 
           counts = Counter()
+          scopes = Counter()
+          operations = Counter()
+          classifications = Counter()
+          auth_counts = Counter()
+
           scanned = 0
           affected = set()
           findings = []
+          storage_records = []
+          auth_records = []
+          unresolved = []
+          unique_keys = set()
+
+          def classify_scope(filename):
+              name = Path(filename).name.lower()
+
+              if filename.startswith("supabase/"):
+                  return "BACKEND"
+
+              if (
+                  "test" in name
+                  or "diagnostic" in name
+                  or "validation" in name
+                  or "selftest" in name
+              ):
+                  return "TEST_OR_DIAGNOSTIC"
+
+              return "APPLICATION_CANDIDATE"
+
+          def classify_key(key):
+              key = key.lower()
+
+              if any(word in key for word in (
+                  "token", "session", "auth",
+                  "password", "credential"
+              )):
+                  return "AUTHENTICATION_REVIEW"
+
+              if any(word in key for word in (
+                  "language", "locale", "i18n"
+              )):
+                  return "LANGUAGE_PREFERENCE"
+
+              if any(word in key for word in (
+                  "consent", "privacy", "cookie"
+              )):
+                  return "PRIVACY_PREFERENCE"
+
+              if any(word in key for word in (
+                  "email", "profile", "user",
+                  "resume", "career", "cover",
+                  "application", "interview",
+                  "history", "draft", "skill"
+              )):
+                  return "POTENTIAL_PERSONAL_DATA"
+
+              if any(word in key for word in (
+                  "template", "theme", "color",
+                  "layout", "design", "font"
+              )):
+                  return "DESIGN_PREFERENCE"
+
+              if any(word in key for word in (
+                  "pricing", "premium", "plan",
+                  "subscription", "billing"
+              )):
+                  return "COMMERCIAL_PREFERENCE_REVIEW"
+
+              return "MANUAL_REVIEW"
+
+          def safe_key(key):
+              if len(key) > 120:
+                  return "[REDACTED]"
+
+              if re.search(
+                  r"(?i)(password|secret|credential|"
+                  r"private[_-]?key|service[_-]?role)",
+                  key
+              ):
+                  return "[REDACTED_SENSITIVE_KEY]"
+
+              if re.search(
+                  r"[A-Fa-f0-9]{24,}|"
+                  r"[A-Za-z0-9_-]{40,}",
+                  key
+              ):
+                  return "[REDACTED_IDENTIFIER]"
+
+              return key
 
           for filename in sorted(tracked):
               if not filename:
@@ -80,37 +200,258 @@ jobs:
                   continue
 
               scanned += 1
+              scope = classify_scope(filename)
+              scopes[scope] += 1
+
+              source = path.read_text(
+                  encoding="utf-8",
+                  errors="replace"
+              )
+
+              constants = {}
+
+              for match in constant_pattern.finditer(source):
+                  name = match.group(1)
+                  value = match.group(3)
+
+                  constants.setdefault(
+                      name, set()
+                  ).add(value)
 
               for number, line in enumerate(
-                  path.read_text(
-                      encoding="utf-8",
-                      errors="replace"
-                  ).splitlines(),
-                  1
+                  source.splitlines(), 1
               ):
                   for category, pattern in compiled.items():
                       if pattern.search(line):
                           counts[category] += 1
                           affected.add(filename)
+
                           findings.append(
-                              f"{category} | {filename}:{number}"
+                              f"{category} | "
+                              f"{scope} | "
+                              f"{filename}:{number}"
                           )
 
+              for match in storage_pattern.finditer(source):
+                  mechanism = match.group(1)
+                  method = match.group(2)
+
+                  number = source.count(
+                      "\n", 0, match.start()
+                  ) + 1
+
+                  operation = {
+                      "getItem": "READ",
+                      "setItem": "WRITE",
+                      "removeItem": "DELETE",
+                      "clear": "CLEAR",
+                      "key": "ENUMERATE"
+                  }[method]
+
+                  operations[operation] += 1
+
+                  argument = source[
+                      match.end():match.end() + 300
+                  ]
+
+                  key = None
+                  resolution = "UNRESOLVED"
+
+                  if method == "clear":
+                      key = "[ALL_KEYS]"
+                      resolution = "ALL_KEYS"
+
+                  elif method == "key":
+                      key = "[INDEX]"
+                      resolution = "ENUMERATION"
+
+                  else:
+                      literal = literal_pattern.match(
+                          argument
+                      )
+
+                      identifier = identifier_pattern.match(
+                          argument
+                      )
+
+                      if literal:
+                          key = literal.group(2)
+                          resolution = "LITERAL"
+
+                      elif identifier:
+                          name = identifier.group(1)
+                          candidates = constants.get(
+                              name, set()
+                          )
+
+                          if len(candidates) == 1:
+                              key = next(iter(candidates))
+                              resolution = "CONSTANT_CANDIDATE"
+
+                  if key is None:
+                      classification = "MANUAL_REVIEW"
+                      display_key = "[DYNAMIC_OR_UNRESOLVED]"
+
+                      unresolved.append(
+                          f"{scope} | "
+                          f"{filename}:{number} | "
+                          f"{mechanism}.{method}"
+                      )
+
+                  elif resolution in {
+                      "ALL_KEYS", "ENUMERATION"
+                  }:
+                      classification = "STORAGE_CONTROL"
+                      display_key = key
+
+                  else:
+                      classification = classify_key(key)
+                      display_key = safe_key(key)
+
+                      unique_keys.add(
+                          (mechanism, display_key)
+                      )
+
+                  classifications[classification] += 1
+
+                  storage_records.append(
+                      f"{scope} | "
+                      f"{filename}:{number} | "
+                      f"{mechanism} | "
+                      f"{operation} | "
+                      f"KEY={display_key} | "
+                      f"{resolution} | "
+                      f"{classification}"
+                  )
+
+              for match in auth_pattern.finditer(source):
+                  number = source.count(
+                      "\n", 0, match.start()
+                  ) + 1
+
+                  setting = match.group(1)
+                  value = match.group(2)
+
+                  auth_counts[
+                      f"{scope}:{setting}:{value}"
+                  ] += 1
+
+                  auth_records.append(
+                      f"{scope} | "
+                      f"{filename}:{number} | "
+                      f"{setting}={value}"
+                  )
+
+          print("=" * 72)
           print("WORKNELY BROWSER STORAGE INVENTORY")
-          print("=" * 60)
+          print(f"Version: {VERSION}")
+          print(f"Release: {RELEASE}")
+          print("=" * 72)
+
+          print("\nSECTION 1 - STATIC DISCOVERY")
 
           for finding in findings:
               print(finding)
 
-          print("=" * 60)
+          print("\nSECTION 2 - FILE SCOPE")
+
           print(f"Files scanned: {scanned}")
           print(f"Files with findings: {len(affected)}")
+
+          for scope, total in sorted(scopes.items()):
+              print(f"{scope}: {total}")
+
+          print("\nSECTION 3 - STORAGE MECHANISMS")
 
           for category in patterns:
               print(f"{category}: {counts[category]}")
 
-          print("=" * 60)
+          print("\nSECTION 4 - STORAGE KEY CLASSIFICATION")
+
+          for record in storage_records:
+              print(record)
+
+          print("\nSECTION 5 - UNIQUE RESOLVED KEYS")
+
+          for mechanism, key in sorted(unique_keys):
+              print(f"{mechanism} | {key}")
+
+          print(
+              f"Unique displayed keys: {len(unique_keys)}"
+          )
+
+          print("\nSECTION 6 - STORAGE OPERATIONS")
+
+          for operation in (
+              "READ", "WRITE", "DELETE",
+              "CLEAR", "ENUMERATE"
+          ):
+              print(
+                  f"{operation}: {operations[operation]}"
+              )
+
+          print("\nSECTION 7 - PRELIMINARY CLASSIFICATION")
+
+          for category, total in sorted(
+              classifications.items()
+          ):
+              print(f"{category}: {total}")
+
+          print("\nSECTION 8 - AUTH PERSISTENCE")
+
+          for record in auth_records:
+              print(record)
+
+          print("\nAUTH CONFIGURATION SUMMARY")
+
+          for category, total in sorted(auth_counts.items()):
+              print(f"{category}: {total}")
+
+          print("\nSECTION 9 - UNRESOLVED STORAGE KEYS")
+
+          if unresolved:
+              for record in unresolved:
+                  print(record)
+          else:
+              print("No unresolved direct storage calls")
+
+          print(
+              f"Unresolved direct calls: {len(unresolved)}"
+          )
+
+          print("\n" + "=" * 72)
+
           print("STATIC STORAGE DISCOVERY: COMPLETED")
-          print("MANUAL CLASSIFICATION: REQUIRED")
+          print("STORAGE KEY CLASSIFICATION: COMPLETED")
+          print("CLASSIFICATION TYPE: PRELIMINARY")
+          print("MANUAL REVIEW: REQUIRED")
           print("RUNTIME VALIDATION: PENDING")
+          print("USER DATA ACCESSED: NO")
+          print("APPLICATION FILES MODIFIED: NO")
+
+          print("=" * 72)
+
+          if scanned == 0:
+              raise SystemExit(
+                  "ERROR: No source files scanned"
+              )
           PY
+
+      - name: Inventory summary
+        shell: bash
+        run: |
+          {
+            echo "## Worknely Browser Storage Inventory"
+            echo ""
+            echo "- Version: 2.0"
+            echo "- Release: V7.21.6.13.2.3"
+            echo "- Static source scan: Completed"
+            echo "- Storage key classification: Preliminary"
+            echo "- Manual review: Required"
+            echo "- Runtime validation: Pending"
+            echo "- Database access: None"
+            echo "- User data access: None"
+            echo "- Application modifications: None"
+            echo ""
+            echo "Review the classification log before approval."
+          } >> "$GITHUB_STEP_SUMMARY"
