@@ -1,0 +1,211 @@
+
+name: Worknely DOMPurify Security Validation
+
+# WORKNELY V7.21.6.13.3.2.2.1.2.1
+# Optional Dependency Security Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    env:
+      JSPDF_VERSION: '4.2.1'
+      SOURCE_RUN_ID: '46523068584'
+      NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Download verified PDF candidate
+        uses: actions/download-artifact@v5
+        with:
+          name: worknely-jspdf-4.2.1-verified
+          run-id: '46523068584'
+          github-token: ${{ github.token }}
+          path: /tmp/worknely-pdf-verified
+
+      - name: Verify artifact integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd /tmp/worknely-pdf-verified
+
+          sha256sum --check SHA256SUMS.txt
+
+          echo "ARTIFACT INTEGRITY: PASS"
+
+      - name: Validate DOMPurify dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd /tmp/worknely-pdf-verified/jspdf/4.2.1
+
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const lock = require('./package-lock.json');
+          const audit = require('./security-audit.json');
+
+          const jspdf =
+            lock.packages['node_modules/jspdf'];
+
+          assert.equal(jspdf.version, '4.2.1');
+
+          const entries = Object.entries(lock.packages)
+            .filter(([name]) =>
+              /(^|\/)node_modules\/dompurify$/.test(name)
+            );
+
+          assert.ok(
+            entries.length > 0,
+            'DOMPurify dependency not found'
+          );
+
+          for (const [path, dependency] of entries) {
+            console.log('Dependency:', path);
+            console.log('Version:', dependency.version);
+            console.log('Optional:', dependency.optional);
+            console.log('Integrity:', dependency.integrity);
+
+            assert.ok(dependency.integrity);
+          }
+
+          assert.ok(!audit.error);
+          assert.equal(
+            audit.metadata.vulnerabilities.total,
+            0
+          );
+
+          assert.ok(
+            !audit.vulnerabilities?.dompurify,
+            'DOMPurify vulnerability reported'
+          );
+
+          console.log('DOMPURIFY LOCKFILE: PASS');
+          console.log('DOMPURIFY PREVIOUS AUDIT: PASS');
+          JS
+
+      - name: Reaudit verified dependency tree
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p /tmp/worknely-pdf-audit
+
+          cp \
+            /tmp/worknely-pdf-verified/jspdf/4.2.1/package-lock.json \
+            /tmp/worknely-pdf-audit/
+
+          cd /tmp/worknely-pdf-audit
+
+          node <<'JS'
+          const fs = require('node:fs');
+          const lock = require('./package-lock.json');
+
+          fs.writeFileSync(
+            'package.json',
+            JSON.stringify(lock.packages[''], null, 2)
+          );
+          JS
+
+          npm audit \
+            --omit=dev \
+            --audit-level=low \
+            --json > current-audit.json
+
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const audit = require('./current-audit.json');
+
+          assert.ok(!audit.error);
+
+          assert.equal(
+            audit.metadata.vulnerabilities.total,
+            0
+          );
+
+          assert.ok(!audit.vulnerabilities?.dompurify);
+          assert.ok(!audit.vulnerabilities?.jspdf);
+
+          console.log('JSPDF SECURITY AUDIT: PASS');
+          console.log('DOMPURIFY SECURITY AUDIT: PASS');
+          console.log('TOTAL REPORTED VULNERABILITIES: 0');
+          JS
+
+      - name: Inspect PDF engine dependency usage
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import re
+          from pathlib import Path
+
+          source = Path(
+              "worknely-pdf-export.js"
+          ).read_text(encoding="utf-8")
+
+          checks = {
+              "Direct HTML conversion":
+                  r"\.\s*html\s*\(",
+              "DOMPurify reference":
+                  r"\bdompurify\b",
+              "HTML2Canvas reference":
+                  r"\bhtml2canvas\b"
+          }
+
+          findings = []
+
+          for name, pattern in checks.items():
+              if re.search(pattern, source, re.I):
+                  findings.append(name)
+                  print(name + ": REVIEW REQUIRED")
+              else:
+                  print(name + ": NOT DETECTED")
+
+          if findings:
+              raise SystemExit(
+                  "Optional dependency usage requires review"
+              )
+
+          print("STATIC PDF ENGINE REVIEW: PASS")
+          PY
+
+      - name: Final security summary
+        if: success()
+        run: |
+          echo "WORKNELY SECURITY VALIDATION"
+          echo "JSPDF CANDIDATE: PASS"
+          echo "DOMPURIFY CANDIDATE: PASS"
+          echo "REPORTED VULNERABILITIES: 0"
+          echo "DIRECT HTML CONVERSION: NOT DETECTED"
+          echo "OPTIONAL DEPENDENCY REVIEW: PASS"
+          echo "RUNTIME VALIDATION: PENDING"
+          echo "PRODUCTION INTEGRATION: PENDING"
+          echo "APPLICATION FILES MODIFIED: NO"
+
+          echo "## Worknely DOMPurify Security Validation" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release: V7.21.6.13.3.2.2.1.2.1" >> "$GITHUB_STEP_SUMMARY"
+          echo "jsPDF candidate: PASS" >> "$GITHUB_STEP_SUMMARY"
+          echo "DOMPurify candidate: PASS" >> "$GITHUB_STEP_SUMMARY"
+          echo "Reported vulnerabilities: 0" >> "$GITHUB_STEP_SUMMARY"
+          echo "Production remediation: PENDING" >> "$GITHUB_STEP_SUMMARY"
