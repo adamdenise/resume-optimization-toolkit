@@ -1,0 +1,184 @@
+{
+  "version": "1.0.0",
+  "name": "worknely-deps",
+  "dependencies": {
+    "mammoth": {
+      "version": "1.13.0",
+      "resolved": "https://registry.npmjs.org/mammoth/-/mammoth-1.13.0.tgz",
+      "overridden": false,
+      "dependencies": {
+        "@xmldom/xmldom": {
+          "version": "0.8.15",
+          "resolved": "https://registry.npmjs.org/@xmldom/xmldom/-/xmldom-0.8.15.tgz",
+          "overridden": false
+        },
+        "argparse": {
+          "version": "1.0.10",
+          "resolved": "https://registry.npmjs.org/argparse/-/argparse-1.0.10.tgz",
+          "overridden": false,
+          "dependencies": {
+            "sprintf-js": {
+              "version": "1.0.3",
+              "resolved": "https://registry.npmjs.org/sprintf-js/-/sprintf-js-1.0.3.tgz",
+              "overridden": false
+            }
+          }
+        },
+        "base64-js": {
+          "version": "1.5.1",
+          "resolved": "https://registry.npmjs.org/base64-js/-/base64-js-1.5.1.tgz",
+          "overridden": false
+        },
+        "dingbat-to-unicode": {
+          "version": "1.0.2",
+          "resolved": "https://registry.npmjs.org/dingbat-to-unicode/-/dingbat-to-unicode-1.0.2.tgz",
+          "overridden": false
+        },
+        "jszip": {
+          "version": "3.10.2",
+          "resolved": "https://registry.npmjs.org/jszip/-/jszip-3.10.2.tgz",
+          "overridden": false,
+          "dependencies": {
+            "lie": {
+              "version": "3.3.0",
+              "resolved": "https://registry.npmjs.org/lie/-/lie-3.3.0.tgz",
+              "overridden": false,
+              "dependencies": {
+                "immediate": {
+                  "version": "3.0.6",
+                  "resolved": "https://registry.npmjs.org/immediate/-/immediate-3.0.6.tgz",
+                  "overridden": false
+                }
+              }
+            },
+            "pako": {
+              "version": "1.0.11",
+              "resolved": "https://registry.npmjs.org/pako/-/pako-1.0.11.tgz",
+              "overridden": false
+            },
+            "readable-stream": {
+              "version": "2.3.8",
+              "resolved": "https://registry.npmjs.org/readable-stream/-/readable-stream-2.3.8.tgz",
+              "overridden": false,
+              "dependencies": {
+                "core-util-is": {
+                  "version": "1.0.3",
+                  "resolved": "https://registry.npmjs.org/core-util-is/-/core-util-is-1.0.3.tgz",
+                  "overridden": false
+                },
+                "inherits": {
+                  "version": "2.0.4",
+                  "resolved": "https://registry.npmjs.org/inherits/-/inherits-2.0.4.tgz",
+                  "overridden": false
+                },
+                "isarray": {
+                  "version": "1.0.0",
+                  "resolved": "https://registry.npmjs.org/isarray/-/isarray-1.0.0.tgz",
+                  "overridden": false
+                },
+                "process-nextick-args": {
+                  "version": "2.0.1",
+                  "resolved": "https://registry.npmjs.org/process-nextick-args/-/process-nextick-args-2.0.1.tgz",
+                  "overridden": false
+                },
+                "safe-buffer": {
+                  "version": "5.1.2",
+                  "resolved": "https://registry.npmjs.org/safe-buffer/-/safe-buffer-5.1.2.tgz",
+                  "overridden": false
+                },
+                "string_decoder": {
+                  "version": "1.1.1",
+                  "resolved": "https://registry.npmjs.org/string_decoder/-/string_decoder-1.1.1.tgz",
+                  "overridden": false,
+                  "dependencies": {
+                    "safe-buffer": {
+                      "version": "5.1.2"
+                    }
+                  }
+                },
+                "util-deprecate": {
+                  "version": "1.0.2",
+                  "resolved": "https://registry.npmjs.org/util-deprecate/-/util-deprecate-1.0.2.tgz",
+                  "overridden": false
+                }
+              }
+            },
+            "setimmediate": {
+              "version": "1.0.5",
+              "resolved": "https://registry.npmjs.org/setimmediate/-/setimmediate-1.0.5.tgz",
+              "overridden": false
+            }
+          }
+        },
+        "lop": {
+          "version": "0.4.2",
+          "resolved": "https://registry.npmjs.org/lop/-/lop-0.4.2.tgz",
+          "overridden": false,
+          "dependencies": {
+            "duck": {
+              "version": "0.1.12",
+              "resolved": "https://registry.npmjs.org/duck/-/duck-0.1.12.tgz",
+              "overridden": false,
+              "dependencies": {
+                "underscore": {
+                  "version": "1.13.8"
+                }
+              }
+            },
+            "option": {
+              "version": "0.2.4",
+              "resolved": "https://registry.npmjs.org/option/-/option-0.2.4.tgz",
+              "overridden": false
+            },
+            "underscore": {
+              "version": "1.13.8"
+            }
+          }
+        },
+        "underscore": {
+          "version": "1.13.8",
+          "resolved": "https://registry.npmjs.org/underscore/-/underscore-1.13.8.tgz",
+          "overridden": false
+        },
+        "xmlbuilder": {
+          "version": "10.1.1",
+          "resolved": "https://registry.npmjs.org/xmlbuilder/-/xmlbuilder-10.1.1.tgz",
+          "overridden": false
+        }
+      }
+    },
+    "pdfjs-dist": {
+      "version": "6.5.438",
+      "resolved": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz",
+      "overridden": false,
+      "dependencies": {
+        "@napi-rs/canvas": {
+          "version": "1.2.1",
+          "resolved": "https://registry.npmjs.org/@napi-rs/canvas/-/canvas-1.2.1.tgz",
+          "overridden": false,
+          "dependencies": {
+            "@napi-rs/canvas-android-arm64": {},
+            "@napi-rs/canvas-darwin-arm64": {},
+            "@napi-rs/canvas-darwin-x64": {},
+            "@napi-rs/canvas-linux-arm-gnueabihf": {},
+            "@napi-rs/canvas-linux-arm64-gnu": {},
+            "@napi-rs/canvas-linux-arm64-musl": {},
+            "@napi-rs/canvas-linux-riscv64-gnu": {},
+            "@napi-rs/canvas-linux-x64-gnu": {
+              "version": "1.2.1",
+              "resolved": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-gnu/-/canvas-linux-x64-gnu-1.2.1.tgz",
+              "overridden": false
+            },
+            "@napi-rs/canvas-linux-x64-musl": {
+              "version": "1.2.1",
+              "resolved": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-musl/-/canvas-linux-x64-musl-1.2.1.tgz",
+              "overridden": false
+            },
+            "@napi-rs/canvas-win32-arm64-msvc": {},
+            "@napi-rs/canvas-win32-x64-msvc": {}
+          }
+        }
+      }
+    }
+  }
+}
