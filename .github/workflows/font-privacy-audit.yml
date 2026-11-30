@@ -1,0 +1,393 @@
+
+# WORKNELY FONT PRIVACY AUDIT
+# Version 1.0
+# Release V7.21.6.9.7.3
+# Google Fonts Privacy Remediation
+# Independent read-only browser validation
+
+name: Worknely Font Privacy Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-font-privacy-audit
+  cancel-in-progress: false
+
+jobs:
+  font-privacy-audit:
+
+    name: External Network Privacy Validation
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 10
+
+    env:
+      WORKNELY_URL: https://adamdenise.github.io/resume-optimization-toolkit/
+
+    steps:
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Playwright
+        run: |
+          npm install --no-save playwright@1.51.1
+          npx playwright install --with-deps chromium
+
+      - name: Execute Font Privacy Audit
+        shell: bash
+        run: |
+          node <<'NODE'
+
+          const { chromium } = require('playwright');
+          const fs = require('node:fs');
+
+          const BASE = process.env.WORKNELY_URL;
+
+          const fonts = [
+            'inter-variable.ttf',
+            'inter-italic-variable.ttf',
+            'manrope-variable.ttf'
+          ];
+
+          const licenses = [
+            'OFL-Inter.txt',
+            'OFL-Manrope.txt'
+          ];
+
+          const results = [];
+          const requests = [];
+          const responses = [];
+          const failedRequests = [];
+
+          function check(name, passed, details = '') {
+            results.push({
+              name,
+              passed: Boolean(passed),
+              details
+            });
+
+            console.log(
+              `${passed ? 'PASS' : 'FAIL'} | ${name} | ${details}`
+            );
+          }
+
+          function isGoogleFonts(url) {
+            try {
+              const host = new URL(url).hostname.toLowerCase();
+
+              return [
+                'fonts.googleapis.com',
+                'fonts.gstatic.com'
+              ].some(domain =>
+                host === domain ||
+                host.endsWith('.' + domain)
+              );
+            } catch {
+              return false;
+            }
+          }
+
+          (async () => {
+
+            const browser = await chromium.launch({
+              headless: true
+            });
+
+            try {
+
+              const context = await browser.newContext({
+                serviceWorkers: 'block',
+                viewport: {
+                  width: 390,
+                  height: 844
+                }
+              });
+
+              const page = await context.newPage();
+
+              context.on('request', request => {
+                requests.push(request.url());
+              });
+
+              context.on('response', response => {
+                responses.push({
+                  url: response.url(),
+                  status: response.status()
+                });
+              });
+
+              context.on('requestfailed', request => {
+                failedRequests.push(request.url());
+              });
+
+              console.log('WORKNELY FONT PRIVACY AUDIT');
+              console.log('Release: V7.21.6.9.7.3');
+              console.log('Target:', BASE);
+
+              const navigation = await page.goto(BASE, {
+                waitUntil: 'load',
+                timeout: 60000
+              });
+
+              check(
+                'Application availability',
+                navigation && navigation.ok(),
+                `HTTP ${navigation?.status()}`
+              );
+
+              const cssResponse = await context.request.get(
+                new URL('worknely-theme.css', BASE).href
+              );
+
+              const css = await cssResponse.text();
+
+              check(
+                'Theme stylesheet availability',
+                cssResponse.ok()
+              );
+
+              check(
+                'Google Fonts CSS dependency removed',
+                !/fonts\.(googleapis|gstatic)\.com/i.test(css)
+              );
+
+              for (const font of fonts) {
+
+                const url = new URL(
+                  'assets/fonts/' + font,
+                  BASE
+                ).href;
+
+                const response = await context.request.get(url);
+                const body = await response.body();
+
+                const validSignature =
+                  body.length >= 4 &&
+                  (
+                    body.readUInt32BE(0) === 0x00010000 ||
+                    body.subarray(0, 4).toString() === 'OTTO'
+                  );
+
+                check(
+                  'Font asset: ' + font,
+                  response.ok() && validSignature,
+                  `HTTP ${response.status()}, ${body.length} bytes`
+                );
+              }
+
+              for (const license of licenses) {
+
+                const response = await context.request.get(
+                  new URL(
+                    'assets/fonts/' + license,
+                    BASE
+                  ).href
+                );
+
+                const text = await response.text();
+
+                check(
+                  'License: ' + license,
+                  response.ok() &&
+                  /SIL OPEN FONT LICENSE/i.test(text)
+                );
+              }
+
+              const fontResults = await page.evaluate(async () => {
+
+                const definitions = [
+                  {
+                    name: 'Inter Regular',
+                    query: '400 16px "Inter"'
+                  },
+                  {
+                    name: 'Inter Bold',
+                    query: '800 16px "Inter"'
+                  },
+                  {
+                    name: 'Inter Italic',
+                    query: 'italic 400 16px "Inter"'
+                  },
+                  {
+                    name: 'Manrope Regular',
+                    query: '600 16px "Manrope"'
+                  },
+                  {
+                    name: 'Manrope Bold',
+                    query: '800 16px "Manrope"'
+                  }
+                ];
+
+                const output = [];
+
+                for (const font of definitions) {
+
+                  try {
+
+                    const loaded = await document.fonts.load(
+                      font.query,
+                      'Worknely România Italia'
+                    );
+
+                    output.push({
+                      name: font.name,
+                      passed:
+                        loaded.length > 0 &&
+                        loaded.every(
+                          face => face.status === 'loaded'
+                        ) &&
+                        document.fonts.check(font.query)
+                    });
+
+                  } catch {
+
+                    output.push({
+                      name: font.name,
+                      passed: false
+                    });
+                  }
+                }
+
+                await document.fonts.ready;
+
+                return output;
+              });
+
+              for (const font of fontResults) {
+                check(
+                  'Browser font loading: ' + font.name,
+                  font.passed
+                );
+              }
+
+              await page.waitForTimeout(5000);
+
+              for (const font of fonts) {
+
+                const expected = new URL(
+                  'assets/fonts/' + font,
+                  BASE
+                ).href;
+
+                const loaded = responses.some(response =>
+                  response.url === expected &&
+                  response.status >= 200 &&
+                  response.status < 300
+                );
+
+                check(
+                  'Local browser network request: ' + font,
+                  loaded
+                );
+              }
+
+              const googleRequests =
+                requests.filter(isGoogleFonts);
+
+              const googleFailures =
+                failedRequests.filter(isGoogleFonts);
+
+              check(
+                'Zero Google Fonts network requests',
+                googleRequests.length === 0,
+                `Requests: ${googleRequests.length}`
+              );
+
+              check(
+                'Zero failed Google Fonts requests',
+                googleFailures.length === 0,
+                `Failed requests: ${googleFailures.length}`
+              );
+
+              const domains = [...new Set(
+                requests
+                  .filter(url => /^https?:/i.test(url))
+                  .map(url => new URL(url).hostname)
+              )].sort();
+
+              console.log('Observed network domains:');
+
+              for (const domain of domains) {
+                console.log(domain);
+              }
+
+              if (googleRequests.length) {
+                console.log(
+                  'Unexpected Google Fonts requests:',
+                  googleRequests
+                );
+              }
+
+            } finally {
+
+              await browser.close();
+
+            }
+
+            const passed = results.filter(
+              result => result.passed
+            ).length;
+
+            const total = results.length;
+
+            const success =
+              total === 18 &&
+              passed === total;
+
+            const summary = [
+              '# Worknely Font Privacy Audit',
+              '',
+              '**Release:** V7.21.6.9.7.3',
+              '',
+              '| Validation | Result |',
+              '|---|---|',
+              ...results.map(result =>
+                `| ${result.name} | ${result.passed ? 'PASS' : 'FAIL'} |`
+              ),
+              '',
+              `**Checks:** ${passed}/${total}`,
+              '',
+              `**FINAL STATUS:** ${success ? 'PASS' : 'FAIL'}`,
+              '',
+              'Scope: public landing page and forced font loading.',
+              '',
+              'Database writes: none performed by the audit.',
+              '',
+              'Authenticated workflows: not tested.',
+              ''
+            ].join('\n');
+
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                summary
+              );
+            }
+
+            console.log('================================');
+            console.log(`TOTAL CHECKS: ${passed}/${total}`);
+            console.log(
+              `FONT PRIVACY AUDIT: ${success ? 'PASS' : 'FAIL'}`
+            );
+            console.log('================================');
+
+            if (!success) {
+              process.exitCode = 1;
+            }
+
+          })().catch(error => {
+            console.error('AUDIT ERROR:', error);
+            process.exitCode = 1;
+          });
+
+          NODE
+
+# END WORKNELY FONT PRIVACY AUDIT V1.0
