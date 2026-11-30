@@ -1,0 +1,285 @@
+
+name: Worknely PDF Security Remediation
+
+# WORKNELY V7.21.6.13.3.2.2.1.2
+# Verified Security Remediation Candidate
+# No production modifications
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  remediate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    env:
+      JSPDF_VERSION: '4.2.1'
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+      NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+      EXPECTED_SHA256: e97bd16e3211928442c631b20dcefa78a8e10dad8ccbe97160b89b214745603a
+      EXPECTED_INTEGRITY: sha512-YyAXyvnmjTbR4bHQRLzex3CuINCDlQnBqoSYyjJwTP2x9jDLuKDzy7aKUl0hgx3uhcl7xzg32agn5vlie6HIlQ==
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Install exact secure dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "WORKNELY SECURITY REMEDIATION"
+          echo "VERSION: V7.21.6.13.3.2.2.1.2"
+
+          mkdir -p remediation
+          cd remediation
+
+          npm init -y > /dev/null
+
+          npm install \
+            --ignore-scripts \
+            --no-fund \
+            --no-audit \
+            --save-exact \
+            "jspdf@$JSPDF_VERSION"
+
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const pkg = require('./node_modules/jspdf/package.json');
+
+          assert.equal(pkg.version, process.env.JSPDF_VERSION);
+
+          console.log('EXACT JSPDF VERSION: PASS');
+          console.log('Installed version: ' + pkg.version);
+          JS
+
+      - name: Security audit enforcement
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd remediation
+
+          npm audit \
+            --omit=dev \
+            --audit-level=low \
+            --json > security-audit.json
+
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const report = require('./security-audit.json');
+
+          assert.ok(!report.error);
+          assert.equal(
+            report.metadata.vulnerabilities.total,
+            0
+          );
+
+          console.log(
+            JSON.stringify(
+              report.metadata.vulnerabilities,
+              null,
+              2
+            )
+          );
+
+          console.log('DEPENDENCY SECURITY AUDIT: PASS');
+          console.log('REPORTED VULNERABILITIES: 0');
+          JS
+
+          npm ls --all --json > dependency-tree.json
+
+      - name: Verify package integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd remediation
+
+          npm view "jspdf@$JSPDF_VERSION" \
+            version license dist.integrity \
+            --json > package-metadata.json
+
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const metadata = require('./package-metadata.json');
+          const lock = require('./package-lock.json');
+
+          assert.equal(
+            metadata.version,
+            process.env.JSPDF_VERSION
+          );
+
+          assert.equal(
+            metadata['dist.integrity'],
+            process.env.EXPECTED_INTEGRITY
+          );
+
+          assert.equal(
+            lock.packages['node_modules/jspdf'].integrity,
+            process.env.EXPECTED_INTEGRITY
+          );
+
+          assert.equal(metadata.license, 'MIT');
+
+          console.log('REGISTRY INTEGRITY: PASS');
+          console.log('LOCKFILE INTEGRITY: PASS');
+          console.log('LICENSE: PASS');
+          JS
+
+          npm pack "jspdf@$JSPDF_VERSION" \
+            --ignore-scripts \
+            --json > package-report.json
+
+          ARCHIVE="jspdf-$JSPDF_VERSION.tgz"
+
+          printf '%s  %s\n' \
+            "$EXPECTED_SHA256" "$ARCHIVE" \
+            | sha256sum --check
+
+          echo "ARCHIVE SHA256: PASS"
+
+          mkdir -p verified-package
+
+          tar -xzf "$ARCHIVE" \
+            -C verified-package
+
+          cmp \
+            verified-package/package/dist/jspdf.umd.min.js \
+            node_modules/jspdf/dist/jspdf.umd.min.js
+
+          echo "DISTRIBUTION MATCH: PASS"
+
+      - name: Prepare verified local library
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd remediation
+
+          TARGET="verified-assets/jspdf/$JSPDF_VERSION"
+
+          mkdir -p "$TARGET"
+
+          cp \
+            verified-package/package/dist/jspdf.umd.min.js \
+            "$TARGET/"
+
+          cp \
+            verified-package/package/LICENSE \
+            "$TARGET/"
+
+          cp \
+            verified-package/package/package.json \
+            "$TARGET/"
+
+          cp \
+            package-lock.json \
+            security-audit.json \
+            dependency-tree.json \
+            package-metadata.json \
+            "$TARGET/"
+
+          cd verified-assets
+
+          find . -type f \
+            ! -name SHA256SUMS.txt \
+            -print0 \
+            | sort -z \
+            | xargs -0 sha256sum \
+            > SHA256SUMS.txt
+
+          sha256sum --check SHA256SUMS.txt
+
+          echo "VERIFIED LOCAL ASSETS: PASS"
+
+      - name: Basic PDF compatibility test
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd remediation
+
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const { jsPDF } = require('jspdf');
+
+          const doc = new jsPDF({
+            orientation: 'portrait',
+            unit: 'mm',
+            format: 'a4'
+          });
+
+          for (const method of [
+            'text',
+            'setFont',
+            'setFontSize',
+            'setTextColor',
+            'addPage',
+            'addFileToVFS',
+            'addFont',
+            'getFontList',
+            'splitTextToSize',
+            'output',
+            'save'
+          ]) {
+            assert.equal(typeof doc[method], 'function');
+            console.log('PASS | API: ' + method);
+          }
+
+          doc.setFontSize(18);
+          doc.text('WORKNELY SECURITY TEST', 20, 20);
+
+          const pdf = doc.output('arraybuffer');
+          const buffer = Buffer.from(pdf);
+
+          assert.ok(buffer.length > 100);
+          assert.equal(
+            buffer.subarray(0, 5).toString(),
+            '%PDF-'
+          );
+
+          console.log('PDF GENERATION: PASS');
+          console.log('PDF SIGNATURE: PASS');
+          console.log('BASIC COMPATIBILITY: PASS');
+          JS
+
+      - name: Upload verified security candidate
+        uses: actions/upload-artifact@v6
+        with:
+          name: worknely-jspdf-4.2.1-verified
+          path: remediation/verified-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Security remediation summary
+        if: success()
+        run: |
+          echo "JSPDF VERSION: 4.2.1"
+          echo "DEPENDENCY AUDIT: PASS"
+          echo "REPORTED VULNERABILITIES: 0"
+          echo "PACKAGE INTEGRITY: PASS"
+          echo "BASIC PDF COMPATIBILITY: PASS"
+          echo "VERIFIED CANDIDATE: READY"
+          echo "BROWSER COMPATIBILITY: PENDING"
+          echo "PRODUCTION REMEDIATION: PENDING"
+          echo "APPLICATION FILES MODIFIED: NO"
+
+          echo "## Worknely PDF Security Remediation" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release: V7.21.6.13.3.2.2.1.2" >> "$GITHUB_STEP_SUMMARY"
+          echo "jsPDF: 4.2.1" >> "$GITHUB_STEP_SUMMARY"
+          echo "Reported vulnerabilities: 0" >> "$GITHUB_STEP_SUMMARY"
+          echo "Verified candidate: READY" >> "$GITHUB_STEP_SUMMARY"
+          echo "Production integration: PENDING" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cleanup temporary files
+        if: always()
+        run: |
+          rm -rf remediation
