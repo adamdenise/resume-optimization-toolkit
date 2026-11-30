@@ -1,0 +1,252 @@
+# WORKNELY SECURE LIBRARY HOSTING
+# Version: 1.0
+# Release: V7.21.6.12.3
+# Controlled local dependency preparation
+
+name: Worknely Secure Library Hosting
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-secure-library-hosting
+  cancel-in-progress: false
+
+jobs:
+  prepare-libraries:
+    name: Prepare Secure Local Libraries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    env:
+      PDFJS_VERSION: '6.5.438'
+      MAMMOTH_VERSION: '1.13.0'
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+      NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+
+    steps:
+      - name: Validate environment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REF_NAME" = "main"
+
+          node --version
+          npm --version
+
+          echo "Environment validation: PASS"
+
+      - name: Resolve exact package versions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PDF_VERSION=$(npm view \
+            "pdfjs-dist@$PDFJS_VERSION" version)
+
+          DOCX_VERSION=$(npm view \
+            "mammoth@$MAMMOTH_VERSION" version)
+
+          test "$PDF_VERSION" = "$PDFJS_VERSION"
+          test "$DOCX_VERSION" = "$MAMMOTH_VERSION"
+
+          echo "Exact package versions: PASS"
+
+      - name: Install controlled dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/worknely-deps"
+
+          cd "$RUNNER_TEMP/worknely-deps"
+
+          npm init -y
+
+          npm install \
+            --ignore-scripts \
+            --save-exact \
+            --no-audit \
+            --no-fund \
+            "pdfjs-dist@$PDFJS_VERSION" \
+            "mammoth@$MAMMOTH_VERSION"
+
+          npm ci \
+            --ignore-scripts \
+            --no-audit \
+            --no-fund
+
+          echo "Controlled installation: PASS"
+
+      - name: Audit dependency security
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-deps"
+
+          npm audit \
+            --omit=dev \
+            --audit-level=moderate
+
+          echo "Dependency audit threshold: PASS"
+
+      - name: Prepare local library assets
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE="$RUNNER_TEMP/worknely-deps"
+          OUTPUT="$RUNNER_TEMP/worknely-vendor"
+
+          PDF_SOURCE="$SOURCE/node_modules/pdfjs-dist"
+          DOCX_SOURCE="$SOURCE/node_modules/mammoth"
+
+          PDF_TARGET="$OUTPUT/assets/vendor/pdfjs/$PDFJS_VERSION"
+          DOCX_TARGET="$OUTPUT/assets/vendor/mammoth/$MAMMOTH_VERSION"
+
+          mkdir -p "$PDF_TARGET"
+          mkdir -p "$DOCX_TARGET"
+
+          test -s "$PDF_SOURCE/legacy/build/pdf.mjs"
+          test -s "$PDF_SOURCE/legacy/build/pdf.worker.mjs"
+          test -s "$DOCX_SOURCE/mammoth.browser.min.js"
+
+          cp "$PDF_SOURCE/legacy/build/pdf.mjs" \
+            "$PDF_TARGET/pdf.mjs"
+
+          cp "$PDF_SOURCE/legacy/build/pdf.worker.mjs" \
+            "$PDF_TARGET/pdf.worker.mjs"
+
+          cp "$DOCX_SOURCE/mammoth.browser.min.js" \
+            "$DOCX_TARGET/mammoth.browser.min.js"
+
+          for DIRECTORY in \
+            cmaps \
+            standard_fonts \
+            wasm \
+            iccs \
+            image_decoders
+          do
+            if [[ -d "$PDF_SOURCE/$DIRECTORY" ]]; then
+              cp -R "$PDF_SOURCE/$DIRECTORY" \
+                "$PDF_TARGET/"
+            fi
+          done
+
+          for PACKAGE in "$PDF_SOURCE" "$DOCX_SOURCE"
+          do
+            if [[ "$PACKAGE" == "$PDF_SOURCE" ]]; then
+              TARGET="$PDF_TARGET"
+            else
+              TARGET="$DOCX_TARGET"
+            fi
+
+            find "$PACKAGE" \
+              -maxdepth 1 \
+              -type f \
+              \( -iname 'license*' \
+              -o -iname 'notice*' \
+              -o -iname 'copying*' \) \
+              -exec cp {} "$TARGET/" \;
+
+            test -n "$(find "$TARGET" \
+              -maxdepth 1 \
+              -type f \
+              -iname 'license*' \
+              -print -quit)"
+
+            cp "$PACKAGE/package.json" "$TARGET/"
+          done
+
+          cp "$SOURCE/package-lock.json" \
+            "$OUTPUT/assets/vendor/"
+
+          echo "Local assets preparation: PASS"
+
+      - name: Generate dependency inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-deps"
+
+          OUTPUT="$RUNNER_TEMP/worknely-vendor/assets/vendor"
+
+          npm ls --all --json \
+            > "$OUTPUT/dependency-tree.json"
+
+          npm view \
+            "pdfjs-dist@$PDFJS_VERSION" \
+            dist.integrity license --json \
+            > "$OUTPUT/pdfjs-package-metadata.json"
+
+          npm view \
+            "mammoth@$MAMMOTH_VERSION" \
+            dist.integrity license --json \
+            > "$OUTPUT/mammoth-package-metadata.json"
+
+          echo "Dependency inventory: PASS"
+
+      - name: Generate SHA-256 integrity manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-vendor"
+
+          find assets/vendor \
+            -type f \
+            ! -name SHA256SUMS.txt \
+            -print0 \
+            | sort -z \
+            | xargs -0 sha256sum \
+            > assets/vendor/SHA256SUMS.txt
+
+          sha256sum \
+            --check \
+            assets/vendor/SHA256SUMS.txt
+
+          echo "SHA-256 verification: PASS"
+
+      - name: Upload verified library artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: worknely-secure-libraries
+          path: ${{ runner.temp }}/worknely-vendor/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Generate validation summary
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          {
+            echo "## Worknely Secure Library Hosting"
+            echo ""
+            echo "Release: V7.21.6.12.3"
+            echo ""
+            echo "| Verification | Result |"
+            echo "|---|---|"
+            echo "| Environment | PASS |"
+            echo "| PDF.js version | $PDFJS_VERSION |"
+            echo "| Mammoth version | $MAMMOTH_VERSION |"
+            echo "| Controlled installation | PASS |"
+            echo "| Dependency audit threshold | PASS |"
+            echo "| Local assets preparation | PASS |"
+            echo "| Dependency inventory | PASS |"
+            echo "| SHA-256 verification | PASS |"
+            echo "| Library artifact | PASS |"
+            echo "| Production files modified | NONE |"
+            echo "| Database access | NONE |"
+            echo "| Repository write permissions | NONE |"
+            echo ""
+            echo "LIBRARY PREPARATION: PASS"
+            echo ""
+            echo "Production integration remains pending."
+          } >> "$GITHUB_STEP_SUMMARY"
