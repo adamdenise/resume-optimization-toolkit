@@ -1,0 +1,116 @@
+# WORKNELY
+# Browser Storage Inventory
+# Version: 1.0
+# Release: V7.21.6.13.2.1
+# READ ONLY SOURCE AUDIT
+
+name: Worknely Browser Storage Inventory
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  storage-inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Scan browser storage mechanisms
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+          from collections import Counter
+
+          patterns = {
+              "LocalStorage": r"\blocalStorage\b",
+              "SessionStorage": r"\bsessionStorage\b",
+              "IndexedDB": r"\bindexedDB\b",
+              "Cookies": r"\bdocument\s*\.\s*cookie\b|\bcookieStore\b",
+              "Cache Storage": r"\bcaches\s*[\.\[]|\bCacheStorage\b",
+              "Service Workers": r"\bserviceWorker\b|\bServiceWorker\b",
+              "Auth Persistence": r"\bpersistSession\b|\bstorageKey\b|\bautoRefreshToken\b",
+              "Storage API": r"\bnavigator\s*\.\s*storage\b|\bgetDirectory\s*\(",
+              "Storage Operations": r"\b(?:setItem|getItem|removeItem)\s*\("
+          }
+
+          compiled = {
+              name: re.compile(pattern)
+              for name, pattern in patterns.items()
+          }
+
+          tracked = subprocess.check_output(
+              ["git", "ls-files", "-z"]
+          ).decode("utf-8").split("\0")
+
+          counts = Counter()
+          scanned = 0
+          affected = set()
+          findings = []
+
+          for filename in sorted(tracked):
+              if not filename:
+                  continue
+
+              path = Path(filename)
+
+              if path.suffix.lower() not in {
+                  ".js", ".mjs", ".cjs",
+                  ".ts", ".html", ".jsx", ".tsx"
+              }:
+                  continue
+
+              if filename.startswith((
+                  "assets/vendor/",
+                  "node_modules/"
+              )):
+                  continue
+
+              if not path.is_file() or path.is_symlink():
+                  continue
+
+              scanned += 1
+
+              for number, line in enumerate(
+                  path.read_text(
+                      encoding="utf-8",
+                      errors="replace"
+                  ).splitlines(),
+                  1
+              ):
+                  for category, pattern in compiled.items():
+                      if pattern.search(line):
+                          counts[category] += 1
+                          affected.add(filename)
+                          findings.append(
+                              f"{category} | {filename}:{number}"
+                          )
+
+          print("WORKNELY BROWSER STORAGE INVENTORY")
+          print("=" * 60)
+
+          for finding in findings:
+              print(finding)
+
+          print("=" * 60)
+          print(f"Files scanned: {scanned}")
+          print(f"Files with findings: {len(affected)}")
+
+          for category in patterns:
+              print(f"{category}: {counts[category]}")
+
+          print("=" * 60)
+          print("STATIC STORAGE DISCOVERY: COMPLETED")
+          print("MANUAL CLASSIFICATION: REQUIRED")
+          print("RUNTIME VALIDATION: PENDING")
+          PY
