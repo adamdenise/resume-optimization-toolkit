@@ -1,0 +1,178 @@
+
+name: Worknely Secure Library Integration
+
+# Version: 1.0
+# Release: V7.21.6.12.4.2
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: worknely-secure-library-integration
+  cancel-in-progress: false
+
+jobs:
+  integrate:
+    name: Verify and Integrate Local Libraries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    env:
+      SOURCE_RUN_ID: "46475331769"
+      ARTIFACT_NAME: worknely-secure-libraries
+      PDFJS_VERSION: "6.5.438"
+      MAMMOTH_VERSION: "1.13.0"
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Validate source workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REF" = "refs/heads/main"
+
+          gh api \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" \
+            > "$RUNNER_TEMP/source-run.json"
+
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .conclusion == "success" and
+            .status == "completed" and
+            .head_branch == "main" and
+            .head_repository.full_name == $repo and
+            .path == ".github/workflows/secure-library-hosting.yml"
+          ' "$RUNNER_TEMP/source-run.json"
+
+          echo "Source workflow validation: PASS"
+
+      - name: Download verified artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: worknely-secure-libraries
+          run-id: 46475331769
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/worknely-integration
+
+      - name: Verify artifact integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-integration"
+
+          test -f assets/vendor/SHA256SUMS.txt
+
+          sha256sum --strict --check \
+            assets/vendor/SHA256SUMS.txt
+
+          test -s "assets/vendor/pdfjs/$PDFJS_VERSION/pdf.mjs"
+          test -s "assets/vendor/pdfjs/$PDFJS_VERSION/pdf.worker.mjs"
+
+          test -s "assets/vendor/mammoth/$MAMMOTH_VERSION/mammoth.browser.min.js"
+
+          jq -e --arg version "$PDFJS_VERSION" \
+            '.version == $version' \
+            "assets/vendor/pdfjs/$PDFJS_VERSION/package.json"
+
+          jq -e --arg version "$MAMMOTH_VERSION" \
+            '.version == $version' \
+            "assets/vendor/mammoth/$MAMMOTH_VERSION/package.json"
+
+          echo "Artifact integrity: PASS"
+
+      - name: Integrate local vendor assets
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE="$RUNNER_TEMP/worknely-integration/assets/vendor"
+
+          mkdir -p assets/vendor
+
+          cp -a "$SOURCE/." assets/vendor/
+
+          echo "Local asset transfer: PASS"
+
+      - name: Post-integration verification
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sha256sum --strict --check \
+            assets/vendor/SHA256SUMS.txt
+
+          echo "Post-integration SHA-256: PASS"
+
+      - name: Validate change scope
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git add -- assets/vendor/
+
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              assets/vendor/*)
+                ;;
+              *)
+                echo "Unexpected change: $file"
+                exit 1
+                ;;
+            esac
+          done < <(git diff --cached --name-only -z)
+
+          git diff --quiet
+
+          echo "Change scope validation: PASS"
+
+      - name: Commit verified vendor assets
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git diff --cached --quiet; then
+            echo "Vendor assets already integrated."
+          else
+            git commit -m "V7.21.6.12.4 - Secure Local Library Integration"
+            git push origin HEAD:main
+          fi
+
+          echo "Repository integration: PASS"
+
+      - name: Final integration summary
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          {
+            echo "## Worknely Secure Library Integration"
+            echo ""
+            echo "| Validation | Result |"
+            echo "|---|---|"
+            echo "| Source workflow | PASS |"
+            echo "| Artifact download | PASS |"
+            echo "| SHA-256 verification | PASS |"
+            echo "| PDF.js 6.5.438 | PASS |"
+            echo "| Mammoth 1.13.0 | PASS |"
+            echo "| Local asset transfer | PASS |"
+            echo "| Post-integration integrity | PASS |"
+            echo "| Change scope | PASS |"
+            echo "| Repository integration | PASS |"
+            echo ""
+            echo "**INTEGRATION: PASS**"
+          } >> "$GITHUB_STEP_SUMMARY"
