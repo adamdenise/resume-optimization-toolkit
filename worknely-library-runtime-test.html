@@ -1,0 +1,244 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+      content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; worker-src 'self' blob:; font-src 'self' data:; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Worknely Library Runtime Test</title>
+<style>
+body {
+  font-family: system-ui, sans-serif;
+  background: #f7f5ff;
+  color: #201738;
+  padding: 24px;
+  max-width: 720px;
+  margin: auto;
+}
+h1 { color: #7029df; }
+section {
+  background: white;
+  padding: 20px;
+  border-radius: 16px;
+  margin: 16px 0;
+}
+button {
+  background: #7029df;
+  color: white;
+  border: 0;
+  padding: 14px;
+  border-radius: 10px;
+  width: 100%;
+  font-weight: bold;
+}
+button:disabled { opacity: .5; }
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+input { max-width: 100%; }
+</style>
+</head>
+<body>
+
+<h1>WORKNELY</h1>
+<p>V7.21.6.12.5.1 — Runtime Compatibility Test</p>
+
+<section>
+  <button id="run">Run library diagnostics</button>
+  <pre id="results">Ready.</pre>
+</section>
+
+<section>
+  <h2>Document import test</h2>
+  <p>Use a synthetic PDF or DOCX containing text.</p>
+  <input id="file" type="file"
+         accept=".pdf,.docx" disabled>
+  <pre id="output"></pre>
+</section>
+
+<script src="./assets/vendor/mammoth/1.13.0/mammoth.browser.min.js"></script>
+
+<script type="module">
+
+const PDF_VERSION = "6.5.438";
+const MAMMOTH_VERSION = "1.13.0";
+
+const pdfBase = new URL(
+  "./assets/vendor/pdfjs/6.5.438/",
+  location.href
+);
+
+const run = document.getElementById("run");
+const results = document.getElementById("results");
+const input = document.getElementById("file");
+const output = document.getElementById("output");
+
+let pdf = null;
+
+function log(message) {
+  results.textContent += message + "\n";
+}
+
+run.addEventListener("click", async () => {
+  run.disabled = true;
+  input.disabled = true;
+  results.textContent = "";
+
+  try {
+    pdf = await import(
+      new URL("pdf.mjs", pdfBase).href
+    );
+
+    if (pdf.version !== PDF_VERSION) {
+      throw new Error("PDF.js version mismatch");
+    }
+
+    log("PDF.js version: " + pdf.version + " — PASS");
+
+    if (typeof pdf.getDocument !== "function") {
+      throw new Error("PDF.js API unavailable");
+    }
+
+    log("PDF.js API — PASS");
+
+    pdf.GlobalWorkerOptions.workerSrc =
+      new URL("pdf.worker.mjs", pdfBase).href;
+
+    const workerResponse = await fetch(
+      pdf.GlobalWorkerOptions.workerSrc
+    );
+
+    if (!workerResponse.ok) {
+      throw new Error("PDF worker unavailable");
+    }
+
+    log("Local worker resource — PASS");
+
+    if (
+      !window.mammoth ||
+      typeof window.mammoth.extractRawText !== "function"
+    ) {
+      throw new Error("Mammoth API unavailable");
+    }
+
+    log("Mammoth API — PASS");
+
+    const metadata = await fetch(
+      "./assets/vendor/mammoth/1.13.0/package.json"
+    );
+
+    if (!metadata.ok) {
+      throw new Error("Mammoth metadata unavailable");
+    }
+
+    const pkg = await metadata.json();
+
+    if (pkg.version !== MAMMOTH_VERSION) {
+      throw new Error("Mammoth version mismatch");
+    }
+
+    log("Mammoth package version: " +
+        pkg.version + " — PASS");
+
+    log("\nLIBRARY DIAGNOSTICS: 5/5 PASS");
+    log("Document parsing tests still required.");
+
+    input.disabled = false;
+
+  } catch (error) {
+    log("FAIL: " + error.message);
+  } finally {
+    run.disabled = false;
+  }
+});
+
+input.addEventListener("change", async () => {
+  const file = input.files?.[0];
+  if (!file) return;
+
+  input.disabled = true;
+  run.disabled = true;
+  output.textContent = "Processing locally...";
+
+  let task = null;
+
+  try {
+    if (file.size > 10 * 1024 * 1024) {
+      throw new Error("Test file exceeds 10 MB");
+    }
+
+    const name = file.name.toLowerCase();
+    let text = "";
+
+    if (name.endsWith(".pdf")) {
+      task = pdf.getDocument({
+        data: new Uint8Array(
+          await file.arrayBuffer()
+        ),
+        isEvalSupported: false,
+        enableXfa: false,
+        cMapUrl: new URL("cmaps/", pdfBase).href,
+        cMapPacked: true,
+        standardFontDataUrl:
+          new URL("standard_fonts/", pdfBase).href,
+        wasmUrl: new URL("wasm/", pdfBase).href,
+        iccUrl: new URL("iccs/", pdfBase).href
+      });
+
+      const doc = await task.promise;
+
+      if (doc.numPages > 100) {
+        throw new Error("Test exceeds 100 pages");
+      }
+
+      for (let i = 1; i <= doc.numPages; i++) {
+        const page = await doc.getPage(i);
+        const content = await page.getTextContent();
+
+        text += content.items
+          .map(item => item.str || "")
+          .join(" ") + "\n";
+
+        page.cleanup();
+      }
+
+    } else if (name.endsWith(".docx")) {
+      const result =
+        await window.mammoth.extractRawText({
+          arrayBuffer: await file.arrayBuffer()
+        });
+
+      text = result.value;
+
+    } else {
+      throw new Error("Unsupported format");
+    }
+
+    if (!text.trim()) {
+      throw new Error("No extractable text");
+    }
+
+    output.textContent =
+      "DOCUMENT IMPORT: PASS\n" +
+      "Characters: " + text.length +
+      "\n\nPreview:\n" + text.slice(0, 1000);
+
+  } catch (error) {
+    output.textContent = "FAIL: " + error.message;
+  } finally {
+    try {
+      if (task) await task.destroy();
+    } finally {
+      input.value = "";
+      input.disabled = false;
+      run.disabled = false;
+    }
+  }
+});
+
+</script>
+</body>
+</html>
