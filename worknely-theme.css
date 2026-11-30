@@ -1,4 +1,3 @@
-
 /*
  * WORKNELY V7.12
  * Global Compact Design System
@@ -14,7 +13,35 @@
  * LOAD BEFORE worknely-electric.css
  */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Manrope:wght@600;700;800&display=swap');
+/* WORKNELY V7.21.6.9.3
+ * Self-Hosted Font Integration
+ * Google Fonts Privacy Remediation
+ * SIL Open Font License 1.1
+ */
+
+@font-face {
+  font-family: 'Inter';
+  src: url('./assets/fonts/inter-variable.ttf') format('truetype');
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Inter';
+  src: url('./assets/fonts/inter-italic-variable.ttf') format('truetype');
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Manrope';
+  src: url('./assets/fonts/manrope-variable.ttf') format('truetype');
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+}
 
 /* CORPORATE DESIGN TOKENS */
 
