@@ -1,0 +1,350 @@
+
+name: Worknely External Services Inventory
+
+# WORKNELY V7.21.6.13.3.2.2
+# External Services Inventory Engine V1.0
+# Read-only static discovery and maintenance inventory
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: External services and maintenance inventory
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+          from collections import Counter, defaultdict
+          from urllib.parse import urlsplit
+
+          VERSION = "7.21.6.13.3.2.2"
+
+          print("=" * 65)
+          print("WORKNELY " + VERSION)
+          print("EXTERNAL SERVICES INVENTORY ENGINE V1.0")
+          print("=" * 65)
+
+          tracked = subprocess.check_output(
+              ["git", "ls-files", "-z"]
+          ).decode("utf-8").split("\0")
+
+          extensions = {
+              ".html", ".js", ".mjs", ".cjs",
+              ".ts", ".tsx", ".jsx", ".css",
+              ".json", ".yml", ".yaml", ".md"
+          }
+
+          url_pattern = re.compile(
+              r'https?://[^\s"\'<>`\\]+',
+              re.IGNORECASE
+          )
+
+          action_pattern = re.compile(
+              r'^\s*(?:-\s*)?uses:\s*'
+              r'["\']?([A-Za-z0-9_.-]+/'
+              r'[A-Za-z0-9_./-]+)@'
+              r'([A-Za-z0-9_.-]+)',
+              re.MULTILINE
+          )
+
+          domains = Counter()
+          locations = defaultdict(set)
+          scopes = defaultdict(set)
+          actions = []
+          candidates = []
+          scanned = 0
+          skipped = 0
+
+          def scope_for(path):
+              lower = path.lower()
+
+              if lower.startswith(".github/workflows/"):
+                  return "INFRASTRUCTURE"
+
+              if lower.startswith("supabase/"):
+                  return "BACKEND"
+
+              if lower.endswith(".md"):
+                  return "DOCUMENTATION"
+
+              if any(word in lower for word in (
+                  "diagnostic", "validation",
+                  "selftest", "runtime-test",
+                  "integration-test"
+              )):
+                  return "TEST"
+
+              return "APPLICATION_CANDIDATE"
+
+          def classify(host):
+              if host == "adamdenise.github.io":
+                  return "WORKNELY_HOSTING"
+
+              if host.endswith(".supabase.co"):
+                  return "BACKEND_AUTH_DATABASE"
+
+              if host.endswith(".pooler.supabase.com"):
+                  return "DATABASE_INFRASTRUCTURE"
+
+              if host == "esm.sh":
+                  return "EXTERNAL_SDK_CDN"
+
+              if host in {
+                  "fonts.googleapis.com",
+                  "fonts.gstatic.com"
+              }:
+                  return "GOOGLE_FONTS_REFERENCE"
+
+              if host == "cdnjs.cloudflare.com":
+                  return "CLOUDFLARE_CDN_REFERENCE"
+
+              if host in {
+                  "cdn.jsdelivr.net",
+                  "unpkg.com"
+              }:
+                  return "PACKAGE_CDN"
+
+              if host in {
+                  "github.com",
+                  "api.github.com",
+                  "raw.githubusercontent.com"
+              }:
+                  return "GITHUB_INFRASTRUCTURE"
+
+              if host == "registry.npmjs.org":
+                  return "PACKAGE_REGISTRY"
+
+              if host in {
+                  "www.w3.org",
+                  "schemas.openxmlformats.org",
+                  "schema.org"
+              }:
+                  return "NAMESPACE_OR_SCHEMA_REFERENCE"
+
+              if host.endswith(".stripe.com") or host == "stripe.com":
+                  return "PAYMENT_PROVIDER_REFERENCE"
+
+              if host in {
+                  "www.google-analytics.com",
+                  "google-analytics.com",
+                  "www.googletagmanager.com",
+                  "connect.facebook.net"
+              }:
+                  return "ANALYTICS_OR_TRACKING_REFERENCE"
+
+              if host in {
+                  "localhost",
+                  "127.0.0.1",
+                  "example.com",
+                  "example.org",
+                  "example.net"
+              }:
+                  return "LOCAL_OR_EXAMPLE_REFERENCE"
+
+              return "MANUAL_CLASSIFICATION_REQUIRED"
+
+          for filename in tracked:
+              if not filename:
+                  continue
+
+              path = Path(filename)
+
+              if path.suffix.lower() not in extensions:
+                  continue
+
+              if filename.startswith((
+                  "assets/vendor/",
+                  "assets/fonts/",
+                  "node_modules/"
+              )):
+                  skipped += 1
+                  continue
+
+              if not path.is_file() or path.is_symlink():
+                  skipped += 1
+                  continue
+
+              if path.stat().st_size > 5 * 1024 * 1024:
+                  skipped += 1
+                  continue
+
+              content = path.read_text(
+                  encoding="utf-8",
+                  errors="replace"
+              )
+
+              scanned += 1
+              scope = scope_for(filename)
+
+              for number, line in enumerate(
+                  content.splitlines(), 1
+              ):
+                  for match in url_pattern.finditer(line):
+                      try:
+                          host = urlsplit(
+                              match.group(0)
+                          ).hostname
+                      except ValueError:
+                          continue
+
+                      if not host:
+                          continue
+
+                      host = host.lower()
+
+                      if not re.fullmatch(
+                          r"[a-z0-9.-]{1,253}", host
+                      ):
+                          continue
+
+                      domains[host] += 1
+
+                      locations[host].add(
+                          f"{filename}:{number}"
+                      )
+
+                      scopes[host].add(scope)
+
+              if scope == "INFRASTRUCTURE":
+                  for match in action_pattern.finditer(content):
+                      action = match.group(1)
+                      version = match.group(2)
+
+                      number = content.count(
+                          "\n", 0, match.start()
+                      ) + 1
+
+                      actions.append((
+                          filename, number,
+                          action, version
+                      ))
+
+                      major = re.fullmatch(
+                          r"v(\d+)(?:\.\d+)*",
+                          version
+                      )
+
+                      review = False
+
+                      if major:
+                          value = int(major.group(1))
+
+                          if action in {
+                              "actions/checkout",
+                              "actions/setup-node",
+                              "actions/setup-python"
+                          } and value < 5:
+                              review = True
+
+                          if action == "actions/setup-node" and value < 6:
+                              review = True
+
+                          if action in {
+                              "actions/upload-artifact",
+                              "actions/download-artifact"
+                          } and value < 5:
+                              review = True
+
+                      if review:
+                          candidates.append((
+                              filename, number,
+                              action, version
+                          ))
+
+          print("\nSECTION 1 - SCAN COVERAGE")
+          print("Files scanned:", scanned)
+          print("Files excluded or skipped:", skipped)
+          print("Unique URL hosts:", len(domains))
+
+          print("\nSECTION 2 - DOMAIN CLASSIFICATION")
+
+          for host in sorted(domains):
+              print(
+                  host,
+                  "| CLASS:", classify(host),
+                  "| REFERENCES:", domains[host],
+                  "| SCOPES:", ", ".join(sorted(scopes[host]))
+              )
+
+          print("\nSECTION 3 - DOMAIN SOURCE LOCATIONS")
+
+          for host in sorted(locations):
+              print("\nHOST:", host)
+
+              for location in sorted(locations[host]):
+                  print("  " + location)
+
+          print("\nSECTION 4 - APPLICATION CANDIDATES")
+
+          for host in sorted(domains):
+              if "APPLICATION_CANDIDATE" in scopes[host]:
+                  print(host, "|", classify(host))
+
+          print("\nSECTION 5 - GITHUB ACTIONS INVENTORY")
+
+          for filename, number, action, version in sorted(actions):
+              print(
+                  f"{filename}:{number} | "
+                  f"{action}@{version}"
+              )
+
+          print("\nSECTION 6 - MAINTENANCE REVIEW")
+
+          for filename, number, action, version in sorted(candidates):
+              print(
+                  f"REVIEW | {filename}:{number} | "
+                  f"{action}@{version}"
+              )
+
+          print("Maintenance candidates:", len(candidates))
+
+          print("\nSECTION 7 - MANUAL CLASSIFICATION")
+
+          manual = [
+              host for host in sorted(domains)
+              if classify(host) ==
+              "MANUAL_CLASSIFICATION_REQUIRED"
+          ]
+
+          for host in manual:
+              print("REVIEW |", host)
+
+          print("Unclassified hosts:", len(manual))
+
+          print("\nFINAL INVENTORY")
+          print("STATIC DISCOVERY: COMPLETED")
+          print("DOMAIN CLASSIFICATION: PRELIMINARY")
+          print("GITHUB ACTIONS INVENTORY: COMPLETED")
+          print("RUNTIME VERIFICATION: REQUIRED")
+          print("LEGAL TRANSFER MAPPING: PENDING")
+          print("MAINTENANCE REVIEW: REQUIRED")
+          print("USER DATA ACCESSED: NO")
+          print("APPLICATION FILES MODIFIED: NO")
+
+          PY
+
+      - name: Inventory summary
+        if: success()
+        run: |
+          echo "## Worknely External Services Inventory" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release: V7.21.6.13.3.2.2" >> "$GITHUB_STEP_SUMMARY"
+          echo "Static discovery: COMPLETED" >> "$GITHUB_STEP_SUMMARY"
+          echo "Domain classification: PRELIMINARY" >> "$GITHUB_STEP_SUMMARY"
+          echo "GitHub Actions inventory: COMPLETED" >> "$GITHUB_STEP_SUMMARY"
+          echo "Manual review: REQUIRED" >> "$GITHUB_STEP_SUMMARY"
+          echo "Application files modified: NO" >> "$GITHUB_STEP_SUMMARY"
