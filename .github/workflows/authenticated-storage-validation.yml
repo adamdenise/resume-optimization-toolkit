@@ -1,0 +1,312 @@
+
+name: Worknely Authenticated Storage Validation
+
+# Version 1.0
+# Release V7.21.6.13.2.6
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-authenticated-storage-validation
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install browser validation tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/worknely-auth-storage"
+          cd "$RUNNER_TEMP/worknely-auth-storage"
+          npm init -y >/dev/null
+          npm install --save-exact playwright
+          npx playwright install --with-deps chromium
+
+      - name: Validate authenticated browser storage
+        env:
+          WORKNELY_TEST_EMAIL: ${{ secrets.WORKNELY_TEST_EMAIL }}
+          WORKNELY_TEST_PASSWORD: ${{ secrets.WORKNELY_TEST_PASSWORD }}
+        run: |
+          cd "$RUNNER_TEMP/worknely-auth-storage"
+
+          cat > validate.cjs <<'EOF'
+          const { chromium } = require('playwright');
+          const assert = require('node:assert/strict');
+
+          const BASE =
+            'https://adamdenise.github.io/resume-optimization-toolkit/';
+
+          const email = process.env.WORKNELY_TEST_EMAIL;
+          const password = process.env.WORKNELY_TEST_PASSWORD;
+
+          let stage = 'Configuration';
+
+          function safeKey(key) {
+            if (
+              typeof key !== 'string' ||
+              key.length > 120 ||
+              !/^[a-zA-Z0-9_.:-]+$/.test(key) ||
+              /password|secret|credential|private.?key|service.?role/i.test(key)
+            ) {
+              return '[REDACTED]';
+            }
+            return key;
+          }
+
+          async function snapshot(page, context, label) {
+            const storage = await page.evaluate(async () => ({
+              localStorage: Object.keys(localStorage),
+              sessionStorage: Object.keys(sessionStorage),
+              indexedDB: typeof indexedDB.databases === 'function'
+                ? (await indexedDB.databases()).map(x => x.name)
+                : null,
+              caches: typeof caches !== 'undefined'
+                ? await caches.keys()
+                : null,
+              serviceWorkers: navigator.serviceWorker
+                ? (await navigator.serviceWorker.getRegistrations()).length
+                : null
+            }));
+
+            const cookies = await context.cookies([BASE]);
+
+            console.log('\n=== ' + label + ' ===');
+
+            for (const [type, keys] of Object.entries(storage)) {
+              console.log(
+                type + ': ' +
+                JSON.stringify(
+                  Array.isArray(keys)
+                    ? keys.map(safeKey)
+                    : keys
+                )
+              );
+            }
+
+            console.log(
+              'Cookies: ' +
+              JSON.stringify(cookies.map(x => safeKey(x.name)))
+            );
+
+            return storage;
+          }
+
+          async function authenticated(page) {
+            return page.evaluate(async () => {
+              const client = window.worknelySupabase;
+              if (!client) return false;
+
+              const { data, error } = await client.auth.getUser();
+              return !error && Boolean(data?.user?.id);
+            });
+          }
+
+          async function waitForAuth(page, expected) {
+            for (let attempt = 0; attempt < 30; attempt++) {
+              if (await authenticated(page) === expected) {
+                return;
+              }
+              await page.waitForTimeout(1000);
+            }
+            throw new Error('Authentication state mismatch');
+          }
+
+          async function main() {
+            assert.ok(email && password);
+
+            let browser;
+            let context;
+            let page;
+            let signedOut = false;
+
+            try {
+              stage = 'Browser initialization';
+
+              browser = await chromium.launch({
+                headless: true
+              });
+
+              context = await browser.newContext();
+              page = await context.newPage();
+
+              page.setDefaultTimeout(30000);
+
+              await page.goto(BASE, {
+                waitUntil: 'load'
+              });
+
+              await page.waitForFunction(
+                () => Boolean(window.worknelySupabase)
+              );
+
+              stage = 'Anonymous baseline';
+
+              await waitForAuth(page, false);
+
+              const baseline = await snapshot(
+                page, context, 'ANONYMOUS BASELINE'
+              );
+
+              console.log('Anonymous baseline: PASS');
+
+              stage = 'Authentication';
+
+              const emailField = page.locator('#authEmail');
+              const passwordField = page.locator('#authPassword');
+
+              // Exercise the existing authentication form,
+              // including when its parent panel is hidden.
+              await emailField.evaluate((element, value) => {
+                element.value = value;
+                element.dispatchEvent(
+                  new Event('input', { bubbles: true })
+                );
+              }, email);
+
+              await passwordField.evaluate((element, value) => {
+                element.value = value;
+                element.dispatchEvent(
+                  new Event('input', { bubbles: true })
+                );
+              }, password);
+
+              await page.locator('#worknelyAuthForm').evaluate(
+                form => form.requestSubmit(
+                  document.getElementById('authLogin')
+                )
+              );
+
+              await waitForAuth(page, true);
+
+              console.log('Authenticated session: PASS');
+
+              stage = 'Authenticated storage inventory';
+
+              const active = await snapshot(
+                page, context, 'AUTHENTICATED STORAGE'
+              );
+
+              const sessionKeys = active.localStorage.filter(
+                key => /^sb-.+-auth-token$/.test(key)
+              );
+
+              assert.ok(sessionKeys.length > 0);
+
+              console.log('Session storage discovery: PASS');
+
+              stage = 'Session persistence';
+
+              await page.reload({ waitUntil: 'load' });
+
+              await page.waitForFunction(
+                () => Boolean(window.worknelySupabase)
+              );
+
+              await waitForAuth(page, true);
+
+              await snapshot(
+                page, context, 'AFTER PAGE RELOAD'
+              );
+
+              console.log('Session persistence: PASS');
+
+              stage = 'Logout';
+
+              await page.locator('#authLogout').evaluate(
+                element => element.click()
+              );
+
+              await waitForAuth(page, false);
+
+              stage = 'Post-logout storage';
+
+              await page.waitForFunction(keys =>
+                keys.every(key =>
+                  localStorage.getItem(key) === null
+                ),
+                sessionKeys
+              );
+
+              const final = await snapshot(
+                page, context, 'AFTER LOGOUT'
+              );
+
+              assert.ok(
+                sessionKeys.every(
+                  key => !final.localStorage.includes(key)
+                )
+              );
+
+              signedOut = true;
+
+              console.log('Session removal: PASS');
+
+              stage = 'Post-logout reload';
+
+              await page.reload({ waitUntil: 'load' });
+
+              await page.waitForFunction(
+                () => Boolean(window.worknelySupabase)
+              );
+
+              await waitForAuth(page, false);
+
+              const reloaded = await snapshot(
+                page, context, 'AFTER LOGOUT RELOAD'
+              );
+
+              assert.ok(
+                sessionKeys.every(
+                  key => !reloaded.localStorage.includes(key)
+                )
+              );
+
+              console.log('Logout persistence: PASS');
+
+              console.log('\n=== FINAL RESULT ===');
+              console.log('AUTHENTICATION: PASS');
+              console.log('STORAGE INVENTORY: COMPLETED');
+              console.log('SESSION PERSISTENCE: PASS');
+              console.log('SESSION REMOVAL: PASS');
+              console.log('LOGOUT PERSISTENCE: PASS');
+              console.log('STORAGE VALUES PRINTED: NO');
+              console.log('APPLICATION FILES MODIFIED: NO');
+              console.log('AUTHENTICATED STORAGE VALIDATION: PASS');
+
+            } finally {
+              if (page && !signedOut) {
+                await page.evaluate(async () => {
+                  if (window.worknelySupabase) {
+                    await window.worknelySupabase.auth.signOut();
+                  }
+                }).catch(() => {});
+              }
+
+              if (context) await context.close();
+              if (browser) await browser.close();
+            }
+          }
+
+          main().catch(() => {
+            console.error('VALIDATION FAILED AT: ' + stage);
+            process.exitCode = 1;
+          });
+          EOF
+
+          node validate.cjs
+
+      - name: Cleanup temporary validation files
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/worknely-auth-storage"
