@@ -2,6 +2,7 @@
 'use strict';
 
 // WORKNELY V7.5 FOUNDATION
+// Security mitigation V7.21.6.11.2 - CVE-2024-4367
 // Career analysis, resume builder and PDF exports.
 // Browser-based, rule-based processing.
 // Success Celebration integration.
@@ -703,7 +704,8 @@ $('resumeFile').addEventListener('change', async event => {
         'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
       const doc = await pdfjsLib.getDocument({
-        data: new Uint8Array(await file.arrayBuffer())
+        data: new Uint8Array(await file.arrayBuffer()),
+        isEvalSupported: false
       }).promise;
 
       for (let i = 1; i <= doc.numPages; i++) {
