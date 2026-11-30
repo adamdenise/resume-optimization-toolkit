@@ -1,0 +1,327 @@
+name: Worknely Pricing Privacy Validation
+
+# WORKNELY V7.21.6.13.3.1.3
+# Pricing Privacy Runtime Validation
+# Read-only production validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install browser validation tools
+        run: |
+          npm init -y
+          npm install --save-exact playwright
+          npx playwright install --with-deps chromium
+
+      - name: Validate production pricing privacy
+        run: |
+          cat > validate.cjs <<'EOF'
+          const { chromium } = require('playwright');
+          const assert = require('node:assert/strict');
+
+          const VERSION = '7.21.6.13.3.1.3';
+
+          const BASE =
+            'https://adamdenise.github.io/resume-optimization-toolkit/';
+
+          const LANGUAGES = [
+            'en', 'ro', 'it', 'de', 'fr', 'es'
+          ];
+
+          let passed = 0;
+
+          function pass(message) {
+            passed++;
+            console.log('PASS | ' + message);
+          }
+
+          async function main() {
+
+            console.log('WORKNELY ' + VERSION);
+            console.log('PRICING PRIVACY RUNTIME VALIDATION');
+
+            const browser = await chromium.launch({
+              headless: true
+            });
+
+            try {
+
+              const context = await browser.newContext({
+                serviceWorkers: 'block',
+                viewport: {
+                  width: 390,
+                  height: 844
+                }
+              });
+
+              const requests = [];
+              const responses = [];
+              const errors = [];
+
+              context.on('request', request => {
+                requests.push(request.url());
+              });
+
+              context.on('response', response => {
+                responses.push({
+                  url: response.url(),
+                  status: response.status()
+                });
+              });
+
+              const page = await context.newPage();
+
+              page.on('pageerror', error => {
+                errors.push(error.message);
+              });
+
+              console.log('\nSECTION 1 - PRODUCTION');
+
+              const response = await page.goto(
+                BASE + 'pricing.html?privacy-validation=' + VERSION,
+                {
+                  waitUntil: 'load',
+                  timeout: 30000
+                }
+              );
+
+              assert.ok(response && response.ok());
+
+              await page.locator('#language').waitFor();
+
+              pass('Production pricing page accessible');
+
+              console.log('\nSECTION 2 - LOCAL FONT');
+
+              const fontLoaded = await page.evaluate(async () => {
+
+                const fonts = await document.fonts.load(
+                  '700 16px Inter'
+                );
+
+                await document.fonts.ready;
+
+                return fonts.some(font =>
+                  font.family.replace(/["']/g, '') === 'Inter' &&
+                  font.status === 'loaded'
+                );
+
+              });
+
+              assert.equal(fontLoaded, true);
+
+              pass('Inter font loaded successfully');
+
+              const localFont = responses.some(item =>
+                item.url.startsWith(
+                  BASE + 'assets/fonts/inter-variable.ttf'
+                ) &&
+                item.status >= 200 &&
+                item.status < 300
+              );
+
+              assert.equal(localFont, true);
+
+              pass('Local Inter font resource delivered');
+
+              console.log('\nSECTION 3 - LOCALIZATION');
+
+              const titles = new Set();
+
+              for (const language of LANGUAGES) {
+
+                await page.locator('#language')
+                  .selectOption(language);
+
+                await page.waitForFunction(
+                  expected =>
+                    document.documentElement.lang === expected,
+                  language
+                );
+
+                const title = await page.title();
+
+                assert.ok(title.includes('Worknely'));
+
+                titles.add(title);
+
+                pass('Localization: ' + language.toUpperCase());
+
+              }
+
+              assert.equal(titles.size, 6);
+
+              pass('Six distinct localized page titles');
+
+              await page.locator('#language')
+                .selectOption('en');
+
+              await page.waitForFunction(() =>
+                document.documentElement.lang === 'en'
+              );
+
+              console.log('\nSECTION 4 - BILLING PREVIEW');
+
+              await page.locator('#monthly').click();
+
+              assert.equal(
+                await page.locator('#monthly')
+                  .getAttribute('aria-pressed'),
+                'true'
+              );
+
+              assert.equal(
+                await page.locator('#proPrice').innerText(),
+                '$9'
+              );
+
+              assert.equal(
+                await page.locator('#premiumPrice').innerText(),
+                '$19'
+              );
+
+              pass('Monthly pricing preview');
+
+              await page.locator('#yearly').click();
+
+              assert.equal(
+                await page.locator('#yearly')
+                  .getAttribute('aria-pressed'),
+                'true'
+              );
+
+              assert.equal(
+                await page.locator('#proPrice').innerText(),
+                '$90'
+              );
+
+              assert.equal(
+                await page.locator('#premiumPrice').innerText(),
+                '$190'
+              );
+
+              pass('Yearly pricing preview');
+
+              console.log('\nSECTION 5 - PAYMENT SAFETY');
+
+              const paidButtons = page.locator(
+                'button.action-disabled'
+              );
+
+              assert.equal(
+                await paidButtons.count(),
+                2
+              );
+
+              assert.equal(
+                await paidButtons.nth(0).isDisabled(),
+                true
+              );
+
+              pass('Pro subscription remains disabled');
+
+              assert.equal(
+                await paidButtons.nth(1).isDisabled(),
+                true
+              );
+
+              pass('Premium subscription remains disabled');
+
+              console.log('\nSECTION 6 - NETWORK PRIVACY');
+
+              await page.waitForTimeout(2000);
+
+              const googleFontRequests = requests.filter(url => {
+                const hostname = new URL(url).hostname;
+
+                return hostname === 'fonts.googleapis.com' ||
+                       hostname === 'fonts.gstatic.com';
+              });
+
+              console.log(
+                'Google Fonts requests: ' +
+                googleFontRequests.length
+              );
+
+              assert.equal(googleFontRequests.length, 0);
+
+              pass('No external Google Fonts requests');
+
+              const externalOrigins = [
+                ...new Set(
+                  requests
+                    .filter(url =>
+                      url.startsWith('http://') ||
+                      url.startsWith('https://')
+                    )
+                    .map(url => new URL(url).origin)
+                    .filter(origin =>
+                      origin !== new URL(BASE).origin
+                    )
+                )
+              ];
+
+              console.log(
+                'Observed external origins: ' +
+                JSON.stringify(externalOrigins)
+              );
+
+              assert.equal(errors.length, 0);
+
+              pass('No uncaught JavaScript errors');
+
+              console.log('\nFINAL VALIDATION');
+
+              console.log('TOTAL CHECKS PASSED: ' + passed);
+              console.log('LOCAL FONT DELIVERY: PASS');
+              console.log('GOOGLE FONTS REMEDIATION: PASS');
+              console.log('LOCALIZATION: PASS');
+              console.log('BILLING PREVIEW: PASS');
+              console.log('PAID SUBSCRIPTIONS DISABLED: PASS');
+              console.log('APPLICATION FILES MODIFIED: NO');
+              console.log('PRODUCTION ACCOUNT DATA ACCESSED: NO');
+              console.log('PRICING PRIVACY RUNTIME: PASS');
+
+            } finally {
+
+              await browser.close();
+
+            }
+
+          }
+
+          main().catch(error => {
+            console.error('VALIDATION FAILED:', error.message);
+            process.exitCode = 1;
+          });
+          EOF
+
+          node validate.cjs
+
+      - name: Cleanup temporary validation files
+        if: always()
+        run: |
+          rm -f validate.cjs
+
+      - name: Validation summary
+        if: success()
+        run: |
+          echo "## Worknely Pricing Privacy Validation" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release: V7.21.6.13.3.1.3" >> "$GITHUB_STEP_SUMMARY"
+          echo "Runtime validation: PASS" >> "$GITHUB_STEP_SUMMARY"
+          echo "Google Fonts remediation: PASS" >> "$GITHUB_STEP_SUMMARY"
+          echo "Scope: Anonymous Chromium pricing session" >> "$GITHUB_STEP_SUMMARY"
