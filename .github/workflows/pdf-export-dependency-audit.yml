@@ -1,0 +1,268 @@
+
+name: Worknely PDF Export Dependency Audit
+
+# WORKNELY V7.21.6.13.3.2.2.1.1
+# Professional PDF Export Secure Hosting
+# Dependency Security Audit V1.0
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    env:
+      CURRENT_VERSION: '2.5.2'
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+      NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Discover PDF library versions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "WORKNELY V7.21.6.13.3.2.2.1.1"
+          echo "PDF DEPENDENCY SECURITY AUDIT"
+
+          LATEST_VERSION="$(npm view jspdf@latest version)"
+
+          if [[ ! "$LATEST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid candidate version"
+            exit 1
+          fi
+
+          echo "LATEST_VERSION=$LATEST_VERSION" >> "$GITHUB_ENV"
+
+          echo ""
+          echo "SECTION 1 - VERSION DISCOVERY"
+          echo "Current jsPDF: $CURRENT_VERSION"
+          echo "Latest stable jsPDF: $LATEST_VERSION"
+
+          echo ""
+          echo "SECTION 2 - CURRENT PACKAGE METADATA"
+
+          npm view "jspdf@$CURRENT_VERSION" \
+            version license engines \
+            dependencies optionalDependencies \
+            dist.integrity --json
+
+          echo ""
+          echo "SECTION 3 - CANDIDATE PACKAGE METADATA"
+
+          npm view "jspdf@$LATEST_VERSION" \
+            version license engines \
+            dependencies optionalDependencies \
+            dist.integrity --json
+
+      - name: Audit current and candidate dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          AUDIT_DIR="$(mktemp -d)"
+          trap 'rm -rf "$AUDIT_DIR"' EXIT
+
+          export AUDIT_DIR
+
+          audit_version() {
+            local label="$1"
+            local version="$2"
+            local target="$AUDIT_DIR/$label"
+
+            mkdir -p "$target"
+
+            (
+              cd "$target"
+
+              npm init -y > /dev/null
+
+              npm install \
+                --package-lock-only \
+                --ignore-scripts \
+                --no-audit \
+                --no-fund \
+                --save-exact \
+                "jspdf@$version"
+
+              set +e
+
+              npm audit \
+                --omit=dev \
+                --json > audit.json
+
+              result=$?
+
+              set -e
+
+              echo "$result" > audit-exit-code.txt
+            )
+          }
+
+          audit_version current "$CURRENT_VERSION"
+          audit_version candidate "$LATEST_VERSION"
+
+          python3 <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["AUDIT_DIR"])
+
+          for label in ("current", "candidate"):
+              path = root / label
+
+              report = json.loads(
+                  (path / "audit.json").read_text()
+              )
+
+              if report.get("error"):
+                  raise SystemExit(
+                      "npm audit returned an error"
+                  )
+
+              metadata = report.get("metadata", {})
+              counts = metadata.get("vulnerabilities")
+
+              if not isinstance(counts, dict):
+                  raise SystemExit(
+                      "Invalid npm audit response"
+                  )
+
+              print("")
+              print("=" * 60)
+              print("PACKAGE:", label.upper())
+              print("=" * 60)
+
+              for severity in (
+                  "info", "low", "moderate",
+                  "high", "critical", "total"
+              ):
+                  print(
+                      severity.upper() + ":",
+                      counts.get(severity, 0)
+                  )
+
+              for name, finding in sorted(
+                  report.get("vulnerabilities", {}).items()
+              ):
+                  print("")
+                  print("DEPENDENCY:", name)
+                  print(
+                      "Severity:",
+                      finding.get("severity")
+                  )
+                  print(
+                      "Affected range:",
+                      finding.get("range")
+                  )
+                  print(
+                      "Direct dependency:",
+                      finding.get("isDirect")
+                  )
+                  print(
+                      "Fix available:",
+                      finding.get("fixAvailable")
+                  )
+
+                  for advisory in finding.get("via", []):
+                      if isinstance(advisory, dict):
+                          print(
+                              "Advisory:",
+                              advisory.get("title")
+                          )
+                          print(
+                              "Reference:",
+                              advisory.get("url")
+                          )
+
+              if counts.get("total", 0) == 0:
+                  print("AUDIT FINDINGS: NONE REPORTED")
+              else:
+                  print("AUDIT FINDINGS: REVIEW REQUIRED")
+
+              if label == "candidate":
+                  if counts.get("total", 0) == 0:
+                      print(
+                          "CANDIDATE SECURITY REVIEW:"
+                          " PRELIMINARY PASS"
+                      )
+                  else:
+                      print(
+                          "CANDIDATE SECURITY REVIEW:"
+                          " REQUIRED"
+                      )
+
+          PY
+
+      - name: Verify candidate distribution structure
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PACKAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$PACKAGE_DIR"' EXIT
+
+          cd "$PACKAGE_DIR"
+
+          npm pack "jspdf@$LATEST_VERSION" \
+            --ignore-scripts \
+            --json > package-report.json
+
+          ARCHIVE="$(node -p \
+            "require('./package-report.json')[0].filename")"
+
+          test -f "$ARCHIVE"
+
+          tar -tzf "$ARCHIVE" > package-files.txt
+
+          echo ""
+          echo "SECTION 5 - DISTRIBUTION STRUCTURE"
+
+          grep -Fx \
+            "package/dist/jspdf.umd.min.js" \
+            package-files.txt
+
+          echo "UMD DISTRIBUTION: PRESENT"
+
+          grep -Ei \
+            '^package/(license|license\.txt|license\.md)$' \
+            package-files.txt
+
+          echo "PACKAGE LICENSE: PRESENT"
+
+          sha256sum "$ARCHIVE"
+
+          echo ""
+          echo "FINAL AUDIT STATUS"
+          echo "VERSION DISCOVERY: COMPLETED"
+          echo "DEPENDENCY AUDIT: COMPLETED"
+          echo "UMD DISTRIBUTION: VERIFIED"
+          echo "LICENSE FILE: VERIFIED"
+          echo "COMPATIBILITY TEST: PENDING"
+          echo "FONT INTEGRATION: PENDING"
+          echo "PRODUCTION INTEGRATION: NOT PERFORMED"
+          echo "APPLICATION FILES MODIFIED: NO"
+          echo "USER DATA ACCESSED: NO"
+
+      - name: Audit summary
+        if: success()
+        run: |
+          echo "## Worknely PDF Export Dependency Audit" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release: V7.21.6.13.3.2.2.1.1" >> "$GITHUB_STEP_SUMMARY"
+          echo "Current jsPDF: $CURRENT_VERSION" >> "$GITHUB_STEP_SUMMARY"
+          echo "Candidate jsPDF: $LATEST_VERSION" >> "$GITHUB_STEP_SUMMARY"
+          echo "Dependency audit: COMPLETED" >> "$GITHUB_STEP_SUMMARY"
+          echo "Security findings: Manual review required" >> "$GITHUB_STEP_SUMMARY"
+          echo "Production integration: PENDING" >> "$GITHUB_STEP_SUMMARY"
