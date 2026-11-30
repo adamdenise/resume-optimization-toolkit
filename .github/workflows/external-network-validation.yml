@@ -1,0 +1,202 @@
+name: Worknely External Network Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  network-validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install browser testing tools
+        run: |
+          npm init -y
+          npm install --save-exact playwright pdf-lib docx
+          npx playwright install --with-deps chromium
+
+      - name: Validate production network
+        run: |
+          cat > validate.cjs <<'EOF'
+          const { chromium } = require('playwright');
+          const { PDFDocument } = require('pdf-lib');
+          const {
+            Document,
+            Paragraph,
+            Packer
+          } = require('docx');
+          const assert = require('node:assert/strict');
+
+          const BASE =
+            'https://adamdenise.github.io/resume-optimization-toolkit/';
+
+          const MARKER = 'WORKNELY NETWORK TEST 7216';
+
+          async function main() {
+            const pdf = await PDFDocument.create();
+            pdf.addPage().drawText(MARKER);
+            const pdfBuffer = Buffer.from(await pdf.save());
+
+            const docxBuffer = await Packer.toBuffer(
+              new Document({
+                sections: [{
+                  children: [
+                    new Paragraph(MARKER)
+                  ]
+                }]
+              })
+            );
+
+            const browser = await chromium.launch({
+              headless: true
+            });
+
+            try {
+              const context = await browser.newContext({
+                serviceWorkers: 'block'
+              });
+
+              const requests = [];
+              const responses = [];
+              let phase = 'startup';
+
+              context.on('request', request => {
+                requests.push({
+                  url: request.url(),
+                  phase
+                });
+              });
+
+              context.on('response', response => {
+                responses.push({
+                  url: response.url(),
+                  status: response.status()
+                });
+              });
+
+              const page = await context.newPage();
+
+              await page.goto(
+                BASE + '?network-validation=72161265',
+                { waitUntil: 'load' }
+              );
+
+              await page.waitForTimeout(3000);
+
+              phase = 'pdf';
+
+              await page.locator('#resumeFile').setInputFiles({
+                name: 'worknely-test.pdf',
+                mimeType: 'application/pdf',
+                buffer: pdfBuffer
+              });
+
+              await page.waitForFunction(
+                marker => document
+                  .getElementById('resume')
+                  .value.includes(marker),
+                MARKER,
+                { timeout: 30000 }
+              );
+
+              console.log('PDF import: PASS');
+
+              await page.waitForTimeout(1000);
+
+              await page.locator('#resume').fill('');
+
+              phase = 'docx';
+
+              await page.locator('#resumeFile').setInputFiles({
+                name: 'worknely-test.docx',
+                mimeType:
+                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                buffer: docxBuffer
+              });
+
+              await page.waitForFunction(
+                marker => document
+                  .getElementById('resume')
+                  .value.includes(marker),
+                MARKER,
+                { timeout: 30000 }
+              );
+
+              console.log('DOCX import: PASS');
+
+              await page.waitForTimeout(2000);
+
+              const assets = [
+                'assets/vendor/pdfjs/6.5.438/pdf.mjs',
+                'assets/vendor/pdfjs/6.5.438/pdf.worker.mjs',
+                'assets/vendor/mammoth/1.13.0/mammoth.browser.min.js'
+              ];
+
+              for (const asset of assets) {
+                assert(
+                  responses.some(r =>
+                    r.url === BASE + asset &&
+                    r.status >= 200 &&
+                    r.status < 300
+                  ),
+                  'Missing successful response: ' + asset
+                );
+
+                console.log(asset + ': PASS');
+              }
+
+              const cdn = requests.filter(r =>
+                new URL(r.url).hostname ===
+                  'cdnjs.cloudflare.com'
+              );
+
+              assert.equal(cdn.length, 0);
+              console.log('Cloudflare CDN: PASS');
+
+              const googleFonts = requests.filter(r =>
+                [
+                  'fonts.googleapis.com',
+                  'fonts.gstatic.com'
+                ].includes(new URL(r.url).hostname)
+              );
+
+              assert.equal(googleFonts.length, 0);
+              console.log('Google Fonts: PASS');
+
+              const externalImports = requests.filter(r =>
+                r.phase !== 'startup' &&
+                /^https?:/.test(r.url) &&
+                new URL(r.url).origin !==
+                  new URL(BASE).origin
+              );
+
+              console.log(
+                'External import requests:',
+                externalImports
+              );
+
+              assert.equal(externalImports.length, 0);
+
+              console.log('External import traffic: PASS');
+              console.log('NETWORK VALIDATION: 8/8 PASS');
+
+            } finally {
+              await browser.close();
+            }
+          }
+
+          main().catch(error => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          EOF
+
+          node validate.cjs
