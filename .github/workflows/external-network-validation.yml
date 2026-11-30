@@ -111,7 +111,7 @@ jobs:
 
               await page.waitForTimeout(1000);
 
-              await page.locator('#resume').fill('');
+              await page.locator('#resume').evaluate(element => { element.value = ''; element.dispatchEvent(new Event('input', { bubbles: true })); if (element.value !== '') throw new Error('Resume reset failed'); });
 
               phase = 'docx';
 
