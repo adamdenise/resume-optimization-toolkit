@@ -3,6 +3,7 @@
 
 // WORKNELY V7.5 FOUNDATION
 // Security mitigation V7.21.6.11.2 - CVE-2024-4367
+// V7.21.6.12.6.1 - Secure Local Library Runtime Migration
 // Career analysis, resume builder and PDF exports.
 // Browser-based, rule-based processing.
 // Success Celebration integration.
@@ -670,16 +671,43 @@ $('download').addEventListener('click', async () => {
 
 // FILE IMPORT: PDF / DOCX
 
-function loadExternal(url) {
-  return new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = url;
-    script.onload = resolve;
-    script.onerror = () =>
-      reject(new Error('Library unavailable'));
+let worknelyMammothPromise = null;
 
-    document.head.append(script);
-  });
+function loadLocalMammoth() {
+  if (!worknelyMammothPromise) {
+    worknelyMammothPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+
+      script.src = new URL(
+        './assets/vendor/mammoth/1.13.0/mammoth.browser.min.js',
+        document.baseURI
+      ).href;
+
+      script.onload = () => {
+        if (
+          window.mammoth &&
+          typeof window.mammoth.extractRawText === 'function'
+        ) {
+          resolve(window.mammoth);
+        } else {
+          script.remove();
+          reject(new Error('Local DOCX library API unavailable'));
+        }
+      };
+
+      script.onerror = () => {
+        script.remove();
+        reject(new Error('Local DOCX library unavailable'));
+      };
+
+      document.head.append(script);
+    }).catch(error => {
+      worknelyMammothPromise = null;
+      throw error;
+    });
+  }
+
+  return worknelyMammothPromise;
 }
 
 $('resumeFile').addEventListener('change', async event => {
@@ -694,38 +722,56 @@ $('resumeFile').addEventListener('change', async event => {
     const lower = file.name.toLowerCase();
 
     if (lower.endsWith('.pdf')) {
-      if (!window.pdfjsLib) {
-        await loadExternal(
-          'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'
-        );
+      const pdfBase = new URL(
+        './assets/vendor/pdfjs/6.5.438/',
+        document.baseURI
+      );
+
+      const pdfjs = await import(
+        new URL('pdf.mjs', pdfBase).href
+      );
+
+      if (
+        pdfjs.version !== '6.5.438' ||
+        typeof pdfjs.getDocument !== 'function'
+      ) {
+        throw new Error('Unexpected PDF library version');
       }
 
-      pdfjsLib.GlobalWorkerOptions.workerSrc =
-        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      pdfjs.GlobalWorkerOptions.workerSrc =
+        new URL('pdf.worker.mjs', pdfBase).href;
 
-      const doc = await pdfjsLib.getDocument({
+      const loadingTask = pdfjs.getDocument({
         data: new Uint8Array(await file.arrayBuffer()),
-        isEvalSupported: false
-      }).promise;
+        isEvalSupported: false,
+        cMapUrl: new URL('cmaps/', pdfBase).href,
+        cMapPacked: true,
+        standardFontDataUrl:
+          new URL('standard_fonts/', pdfBase).href,
+        wasmUrl: new URL('wasm/', pdfBase).href,
+        iccUrl: new URL('iccs/', pdfBase).href
+      });
 
-      for (let i = 1; i <= doc.numPages; i++) {
-        const page = await doc.getPage(i);
-        const content = await page.getTextContent();
+      try {
+        const doc = await loadingTask.promise;
 
-        value += content.items
-          .map(item => item.str)
-          .join(' ') + '\n';
+        for (let i = 1; i <= doc.numPages; i++) {
+          const page = await doc.getPage(i);
+          const content = await page.getTextContent();
+
+          value += content.items
+            .map(item => item.str)
+            .join(' ') + '\n';
+        }
+      } finally {
+        await loadingTask.destroy();
       }
 
     } else if (lower.endsWith('.docx')) {
-      if (!window.mammoth) {
-        await loadExternal(
-          'https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js'
-        );
-      }
+      const mammothLocal = await loadLocalMammoth();
 
       value = (
-        await mammoth.extractRawText({
+        await mammothLocal.extractRawText({
           arrayBuffer: await file.arrayBuffer()
         })
       ).value;
