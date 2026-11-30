@@ -1,0 +1,1344 @@
+name: Worknely Browser Storage Runtime Validation
+
+# WORKNELY
+# Version: 1.0
+# Release: V7.21.6.13.2.5
+# Independent Browser Storage Validation
+# Production Privacy Verification
+# No application source modifications
+# No real user data
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-browser-storage-validation
+  cancel-in-progress: false
+
+jobs:
+  browser-storage-validation:
+
+    name: Browser Storage Runtime Validation
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 15
+
+    env:
+      WORKNELY_URL: https://adamdenise.github.io/resume-optimization-toolkit/
+      WORKNELY_RELEASE: V7.21.6.13.2.5
+
+    steps:
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install browser validation tools
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/worknely-storage"
+
+          cd "$RUNNER_TEMP/worknely-storage"
+
+          npm init -y > /dev/null
+
+          npm install \
+            --save-exact \
+            --ignore-scripts \
+            playwright@1.58.2
+
+          npx playwright install \
+            --with-deps chromium
+
+      - name: Validate production browser storage
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-storage"
+
+          cat > validate.cjs <<'JS'
+          "use strict";
+
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const { chromium } = require("playwright");
+
+          const BASE = process.env.WORKNELY_URL;
+
+          const RELEASE =
+            process.env.WORKNELY_RELEASE;
+
+          const LANGUAGE_KEY =
+            "worknely.language";
+
+          const TEMPLATE_KEY =
+            "worknely.resume.template";
+
+          const COLOR_KEY =
+            "worknely.resume.color";
+
+          const ALLOWED_KEYS = new Set([
+            LANGUAGE_KEY,
+            TEMPLATE_KEY,
+            COLOR_KEY
+          ]);
+
+          const LANGUAGES = [
+            "en", "ro", "it",
+            "de", "fr", "es"
+          ];
+
+          const TEMPLATES = [
+            "ats",
+            "classic",
+            "executive",
+            "modern",
+            "creative"
+          ];
+
+          const MARKER =
+            "WORKNELY_SYNTHETIC_72161325";
+
+          const TEST_COLOR = "#087f8c";
+
+          let passed = 0;
+          let failed = 0;
+
+          const results = [];
+
+          async function check(name, action) {
+
+            try {
+
+              await action();
+
+              passed++;
+
+              results.push({
+                name,
+                status: "PASS"
+              });
+
+              console.log(`${name}: PASS`);
+
+            } catch {
+
+              failed++;
+
+              results.push({
+                name,
+                status: "FAIL"
+              });
+
+              console.log(`${name}: FAIL`);
+
+            }
+
+          }
+
+          async function snapshot(page) {
+
+            return page.evaluate(async marker => {
+
+              function inspectStorage(storage) {
+
+                const keys = [];
+
+                let markerDetected = false;
+
+                for (
+                  let i = 0;
+                  i < storage.length;
+                  i++
+                ) {
+
+                  const key = storage.key(i);
+
+                  if (key === null) continue;
+
+                  keys.push(key);
+
+                  const value =
+                    storage.getItem(key) || "";
+
+                  if (
+                    key.includes(marker) ||
+                    value.includes(marker)
+                  ) {
+
+                    markerDetected = true;
+
+                  }
+
+                }
+
+                return {
+                  keys: keys.sort(),
+                  markerDetected
+                };
+
+              }
+
+              const local =
+                inspectStorage(localStorage);
+
+              const session =
+                inspectStorage(sessionStorage);
+
+              const indexedDBSupported =
+                typeof indexedDB.databases
+                  === "function";
+
+              const databases =
+                indexedDBSupported
+                  ? await indexedDB.databases()
+                  : [];
+
+              const cacheSupported =
+                typeof caches !== "undefined";
+
+              const cacheKeys =
+                cacheSupported
+                  ? await caches.keys()
+                  : [];
+
+              const serviceWorkerSupported =
+                "serviceWorker" in navigator;
+
+              const registrations =
+                serviceWorkerSupported
+                  ? await navigator.serviceWorker
+                      .getRegistrations()
+                  : [];
+
+              return {
+
+                local,
+
+                session,
+
+                indexedDBSupported,
+
+                databaseCount:
+                  databases.length,
+
+                cacheSupported,
+
+                cacheCount:
+                  cacheKeys.length,
+
+                serviceWorkerSupported,
+
+                serviceWorkerCount:
+                  registrations.length
+
+              };
+
+            }, MARKER);
+
+          }
+
+          function printSnapshot(label, state) {
+
+            console.log("");
+            console.log(label);
+
+            const knownKeys =
+              state.local.keys.filter(
+                key => ALLOWED_KEYS.has(key)
+              );
+
+            const unknownCount =
+              state.local.keys.filter(
+                key => !ALLOWED_KEYS.has(key)
+              ).length;
+
+            console.log(
+              "Known LocalStorage keys:",
+              JSON.stringify(knownKeys)
+            );
+
+            console.log(
+              "Unknown LocalStorage key count:",
+              unknownCount
+            );
+
+            console.log(
+              "SessionStorage key count:",
+              state.session.keys.length
+            );
+
+            console.log(
+              "IndexedDB databases:",
+              state.databaseCount
+            );
+
+            console.log(
+              "Cache Storage entries:",
+              state.cacheCount
+            );
+
+            console.log(
+              "Service Worker registrations:",
+              state.serviceWorkerCount
+            );
+
+            console.log(
+              "Synthetic marker detected:",
+              state.local.markerDetected ||
+              state.session.markerDetected
+            );
+
+          }
+
+          async function waitForEngines(page) {
+
+            await page.waitForFunction(
+              () =>
+                Boolean(
+                  window.WorknelyTemplates &&
+                  window.WorknelyLocalization
+                ),
+              { },
+              { timeout: 30000 }
+            );
+
+          }
+
+          async function main() {
+
+            console.log("=".repeat(72));
+
+            console.log(
+              "WORKNELY BROWSER STORAGE RUNTIME VALIDATION"
+            );
+
+            console.log("Version: 1.0");
+
+            console.log("Release:", RELEASE);
+
+            console.log("=".repeat(72));
+
+            const browser = await chromium.launch({
+              headless: true
+            });
+
+            try {
+
+              const context =
+                await browser.newContext();
+
+              const page =
+                await context.newPage();
+
+              const response =
+                await page.goto(
+                  BASE + "?storage-validation=72161325",
+                  {
+                    waitUntil: "load",
+                    timeout: 60000
+                  }
+                );
+
+              await waitForEngines(page);
+
+              await page.waitForTimeout(2000);
+
+              await check(
+                "01 Production availability",
+                async () => {
+
+                  assert.ok(response);
+
+                  assert.ok(response.ok());
+
+                  assert.equal(
+                    new URL(page.url()).origin,
+                    new URL(BASE).origin
+                  );
+
+                }
+              );
+
+              await check(
+                "02 Template engine availability",
+                async () => {
+
+                  assert.equal(
+                    await page.evaluate(
+                      () =>
+                        typeof window.WorknelyTemplates
+                          .selectTemplate
+                    ),
+                    "function"
+                  );
+
+                }
+              );
+
+              await check(
+                "03 Localization engine availability",
+                async () => {
+
+                  assert.equal(
+                    await page.evaluate(
+                      () =>
+                        typeof window.WorknelyLocalization
+                          .getLanguage
+                    ),
+                    "function"
+                  );
+
+                }
+              );
+
+              const initial =
+                await snapshot(page);
+
+              printSnapshot(
+                "INITIAL ANONYMOUS STORAGE",
+                initial
+              );
+
+              await check(
+                "04 Initial LocalStorage allowlist",
+                async () => {
+
+                  assert.ok(
+                    initial.local.keys.every(
+                      key => ALLOWED_KEYS.has(key)
+                    )
+                  );
+
+                }
+              );
+
+              await check(
+                "05 Initial SessionStorage empty",
+                async () => {
+
+                  assert.equal(
+                    initial.session.keys.length,
+                    0
+                  );
+
+                }
+              );
+
+              await check(
+                "06 Anonymous cookies empty",
+                async () => {
+
+                  assert.equal(
+                    (await context.cookies()).length,
+                    0
+                  );
+
+                }
+              );
+
+              await check(
+                "07 IndexedDB inventory",
+                async () => {
+
+                  assert.ok(
+                    initial.indexedDBSupported
+                  );
+
+                  assert.equal(
+                    initial.databaseCount,
+                    0
+                  );
+
+                }
+              );
+
+              await check(
+                "08 Cache Storage inventory",
+                async () => {
+
+                  assert.ok(
+                    initial.cacheSupported
+                  );
+
+                  assert.equal(
+                    initial.cacheCount,
+                    0
+                  );
+
+                }
+              );
+
+              await check(
+                "09 Service Worker inventory",
+                async () => {
+
+                  assert.ok(
+                    initial.serviceWorkerSupported
+                  );
+
+                  assert.equal(
+                    initial.serviceWorkerCount,
+                    0
+                  );
+
+                }
+              );
+
+              await check(
+                "10 Language preference write",
+                async () => {
+
+                  const result =
+                    await page.evaluate(
+                      key => {
+
+                        const engine =
+                          window.WorknelyLocalization;
+
+                        if (
+                          typeof engine.setLanguage
+                            !== "function"
+                        ) {
+
+                          return false;
+
+                        }
+
+                        engine.setLanguage("ro");
+
+                        return (
+                          localStorage.getItem(key)
+                            === "ro" &&
+                          engine.getLanguage()
+                            === "ro"
+                        );
+
+                      },
+                      LANGUAGE_KEY
+                    );
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              await check(
+                "11 Template preference write",
+                async () => {
+
+                  const result =
+                    await page.evaluate(
+                      key => {
+
+                        const engine =
+                          window.WorknelyTemplates;
+
+                        engine.selectTemplate(
+                          "modern"
+                        );
+
+                        return (
+                          localStorage.getItem(key)
+                            === "modern" &&
+                          engine.getState().templateId
+                            === "modern"
+                        );
+
+                      },
+                      TEMPLATE_KEY
+                    );
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              await check(
+                "12 Color preference write",
+                async () => {
+
+                  const result =
+                    await page.evaluate(
+                      ({ key, color }) => {
+
+                        const engine =
+                          window.WorknelyTemplates;
+
+                        engine.setAccentColor(color);
+
+                        return (
+                          localStorage.getItem(key)
+                            === color &&
+                          engine.getState().customColor
+                            === color
+                        );
+
+                      },
+                      {
+                        key: COLOR_KEY,
+                        color: TEST_COLOR
+                      }
+                    );
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              await check(
+                "13 Invalid template rejected",
+                async () => {
+
+                  const result =
+                    await page.evaluate(
+                      key => {
+
+                        const engine =
+                          window.WorknelyTemplates;
+
+                        engine.selectTemplate(
+                          "invalid-test-template"
+                        );
+
+                        return (
+                          engine.getState().templateId
+                            === "modern" &&
+                          localStorage.getItem(key)
+                            === "modern"
+                        );
+
+                      },
+                      TEMPLATE_KEY
+                    );
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              await check(
+                "14 Invalid color rejected",
+                async () => {
+
+                  const result =
+                    await page.evaluate(
+                      ({ key, color }) => {
+
+                        const engine =
+                          window.WorknelyTemplates;
+
+                        engine.setAccentColor(
+                          "invalid-test-color"
+                        );
+
+                        return (
+                          engine.getState().customColor
+                            === color &&
+                          localStorage.getItem(key)
+                            === color
+                        );
+
+                      },
+                      {
+                        key: COLOR_KEY,
+                        color: TEST_COLOR
+                      }
+                    );
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              await page.reload({
+                waitUntil: "load",
+                timeout: 60000
+              });
+
+              await waitForEngines(page);
+
+              await page.waitForTimeout(1000);
+
+              await check(
+                "15 Language persistence after reload",
+                async () => {
+
+                  const result =
+                    await page.evaluate(
+                      key =>
+                        localStorage.getItem(key)
+                          === "ro" &&
+                        window.WorknelyLocalization
+                          .getLanguage() === "ro",
+                      LANGUAGE_KEY
+                    );
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              await check(
+                "16 Template persistence after reload",
+                async () => {
+
+                  const result =
+                    await page.evaluate(
+                      key =>
+                        localStorage.getItem(key)
+                          === "modern" &&
+                        window.WorknelyTemplates
+                          .getState().templateId
+                            === "modern",
+                      TEMPLATE_KEY
+                    );
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              await check(
+                "17 Color persistence after reload",
+                async () => {
+
+                  const result =
+                    await page.evaluate(
+                      ({ key, color }) =>
+                        localStorage.getItem(key)
+                          === color &&
+                        window.WorknelyTemplates
+                          .getState().customColor
+                            === color,
+                      {
+                        key: COLOR_KEY,
+                        color: TEST_COLOR
+                      }
+                    );
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              await check(
+                "18 Synthetic resume rendering",
+                async () => {
+
+                  const result =
+                    await page.evaluate(marker => {
+
+                      const content = {
+
+                        fullName: marker,
+
+                        professionalTitle:
+                          "Synthetic Test Professional",
+
+                        contact:
+                          "test@example.invalid",
+
+                        summary:
+                          marker + " summary",
+
+                        experience:
+                          marker + " experience",
+
+                        education:
+                          marker + " education",
+
+                        skills:
+                          marker + " skills"
+
+                      };
+
+                      const target =
+                        document.createElement("div");
+
+                      target.id =
+                        "wn-storage-test-preview";
+
+                      document.body.appendChild(
+                        target
+                      );
+
+                      const rendered =
+                        window.WorknelyTemplates
+                          .renderInto(
+                            target,
+                            content
+                          );
+
+                      const containsMarker =
+                        target.textContent.includes(
+                          marker
+                        );
+
+                      target.remove();
+
+                      return (
+                        rendered === true &&
+                        containsMarker
+                      );
+
+                    }, MARKER);
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              await page.waitForTimeout(1000);
+
+              const active =
+                await snapshot(page);
+
+              printSnapshot(
+                "STORAGE AFTER SYNTHETIC RENDERING",
+                active
+              );
+
+              await check(
+                "19 Synthetic resume absent from LocalStorage",
+                async () => {
+
+                  assert.equal(
+                    active.local.markerDetected,
+                    false
+                  );
+
+                }
+              );
+
+              await check(
+                "20 Synthetic resume absent from SessionStorage",
+                async () => {
+
+                  assert.equal(
+                    active.session.markerDetected,
+                    false
+                  );
+
+                }
+              );
+
+              await check(
+                "21 LocalStorage preference allowlist",
+                async () => {
+
+                  assert.ok(
+                    active.local.keys.every(
+                      key => ALLOWED_KEYS.has(key)
+                    )
+                  );
+
+                  for (const key of ALLOWED_KEYS) {
+
+                    assert.ok(
+                      active.local.keys.includes(key)
+                    );
+
+                  }
+
+                }
+              );
+
+              await check(
+                "22 Stored preference value validation",
+                async () => {
+
+                  const values =
+                    await page.evaluate(
+                      ({ language, template, color }) => ({
+
+                        language:
+                          localStorage.getItem(language),
+
+                        template:
+                          localStorage.getItem(template),
+
+                        color:
+                          localStorage.getItem(color)
+
+                      }),
+                      {
+                        language: LANGUAGE_KEY,
+                        template: TEMPLATE_KEY,
+                        color: COLOR_KEY
+                      }
+                    );
+
+                  assert.ok(
+                    LANGUAGES.includes(values.language)
+                  );
+
+                  assert.ok(
+                    TEMPLATES.includes(values.template)
+                  );
+
+                  assert.match(
+                    values.color || "",
+                    /^#[0-9a-fA-F]{6}$/
+                  );
+
+                }
+              );
+
+              await check(
+                "23 Reset Design removes template key",
+                async () => {
+
+                  const result =
+                    await page.evaluate(
+                      key => {
+
+                        window.WorknelyTemplates
+                          .resetDesign();
+
+                        return (
+                          localStorage.getItem(key)
+                            === null
+                        );
+
+                      },
+                      TEMPLATE_KEY
+                    );
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              await check(
+                "24 Reset Design removes color key",
+                async () => {
+
+                  assert.equal(
+                    await page.evaluate(
+                      key => localStorage.getItem(key),
+                      COLOR_KEY
+                    ),
+                    null
+                  );
+
+                }
+              );
+
+              await check(
+                "25 Reset Design restores default state",
+                async () => {
+
+                  const state =
+                    await page.evaluate(
+                      () =>
+                        window.WorknelyTemplates
+                          .getState()
+                    );
+
+                  assert.equal(
+                    state.templateId,
+                    "ats"
+                  );
+
+                  assert.equal(
+                    state.customColor,
+                    null
+                  );
+
+                }
+              );
+
+              await check(
+                "26 Reset Design preserves language",
+                async () => {
+
+                  assert.equal(
+                    await page.evaluate(
+                      key => localStorage.getItem(key),
+                      LANGUAGE_KEY
+                    ),
+                    "ro"
+                  );
+
+                }
+              );
+
+              await page.reload({
+                waitUntil: "load",
+                timeout: 60000
+              });
+
+              await waitForEngines(page);
+
+              await page.waitForTimeout(1000);
+
+              await check(
+                "27 Reset persistence after reload",
+                async () => {
+
+                  const result =
+                    await page.evaluate(
+                      ({ template, color }) => {
+
+                        const state =
+                          window.WorknelyTemplates
+                            .getState();
+
+                        return (
+                          state.templateId === "ats" &&
+                          state.customColor === null &&
+                          localStorage.getItem(template)
+                            === null &&
+                          localStorage.getItem(color)
+                            === null
+                        );
+
+                      },
+                      {
+                        template: TEMPLATE_KEY,
+                        color: COLOR_KEY
+                      }
+                    );
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              const final =
+                await snapshot(page);
+
+              printSnapshot(
+                "FINAL ANONYMOUS STORAGE",
+                final
+              );
+
+              await check(
+                "28 Final LocalStorage allowlist",
+                async () => {
+
+                  assert.ok(
+                    final.local.keys.every(
+                      key => key === LANGUAGE_KEY
+                    )
+                  );
+
+                  assert.ok(
+                    final.local.keys.includes(
+                      LANGUAGE_KEY
+                    )
+                  );
+
+                }
+              );
+
+              await check(
+                "29 Final SessionStorage empty",
+                async () => {
+
+                  assert.equal(
+                    final.session.keys.length,
+                    0
+                  );
+
+                }
+              );
+
+              await check(
+                "30 Final cookies empty",
+                async () => {
+
+                  assert.equal(
+                    (await context.cookies()).length,
+                    0
+                  );
+
+                }
+              );
+
+              await check(
+                "31 Final IndexedDB empty",
+                async () => {
+
+                  assert.ok(
+                    final.indexedDBSupported
+                  );
+
+                  assert.equal(
+                    final.databaseCount,
+                    0
+                  );
+
+                }
+              );
+
+              await check(
+                "32 Final Cache Storage empty",
+                async () => {
+
+                  assert.ok(
+                    final.cacheSupported
+                  );
+
+                  assert.equal(
+                    final.cacheCount,
+                    0
+                  );
+
+                }
+              );
+
+              await check(
+                "33 Final Service Worker inventory",
+                async () => {
+
+                  assert.ok(
+                    final.serviceWorkerSupported
+                  );
+
+                  assert.equal(
+                    final.serviceWorkerCount,
+                    0
+                  );
+
+                }
+              );
+
+              await check(
+                "34 Final synthetic data absence",
+                async () => {
+
+                  assert.equal(
+                    final.local.markerDetected,
+                    false
+                  );
+
+                  assert.equal(
+                    final.session.markerDetected,
+                    false
+                  );
+
+                }
+              );
+
+              await context.close();
+
+              const isolatedContext =
+                await browser.newContext();
+
+              const isolatedPage =
+                await isolatedContext.newPage();
+
+              await isolatedPage.goto(
+                BASE + "?storage-isolation=72161325",
+                {
+                  waitUntil: "load",
+                  timeout: 60000
+                }
+              );
+
+              await waitForEngines(isolatedPage);
+
+              await check(
+                "35 Independent browser context isolation",
+                async () => {
+
+                  const result =
+                    await isolatedPage.evaluate(
+                      ({ template, color }) => {
+
+                        const state =
+                          window.WorknelyTemplates
+                            .getState();
+
+                        return (
+                          state.templateId === "ats" &&
+                          state.customColor === null &&
+                          localStorage.getItem(template)
+                            === null &&
+                          localStorage.getItem(color)
+                            === null
+                        );
+
+                      },
+                      {
+                        template: TEMPLATE_KEY,
+                        color: COLOR_KEY
+                      }
+                    );
+
+                  assert.equal(result, true);
+
+                }
+              );
+
+              await isolatedContext.close();
+
+            } finally {
+
+              await browser.close();
+
+            }
+
+          }
+
+          async function execute() {
+
+            let fatal = false;
+
+            try {
+
+              await main();
+
+            } catch {
+
+              fatal = true;
+
+              console.log(
+                "FATAL RUNTIME ERROR: validation interrupted"
+              );
+
+            }
+
+            const total = 35;
+
+            const success =
+              !fatal &&
+              failed === 0 &&
+              passed === total;
+
+            console.log("");
+            console.log("=".repeat(72));
+
+            console.log("EXPECTED CHECKS:", total);
+
+            console.log("PASSED:", passed);
+
+            console.log("FAILED:", failed);
+
+            console.log(
+              "NOT EXECUTED:",
+              Math.max(
+                0,
+                total - passed - failed
+              )
+            );
+
+            console.log(
+              "ANONYMOUS STORAGE VALIDATION:",
+              success ? "PASS" : "FAIL"
+            );
+
+            console.log(
+              "AUTHENTICATED STORAGE VALIDATION: PENDING"
+            );
+
+            console.log(
+              "REAL USER DATA ACCESSED: NO"
+            );
+
+            console.log(
+              "APPLICATION FILES MODIFIED: NO"
+            );
+
+            console.log(
+              "DATABASE WRITES REQUESTED: NO"
+            );
+
+            console.log(
+              "STORAGE VALUES PRINTED: NO"
+            );
+
+            console.log("=".repeat(72));
+
+            if (process.env.GITHUB_STEP_SUMMARY) {
+
+              const lines = [
+
+                "# Worknely Browser Storage Validation",
+
+                "",
+
+                `Release: ${RELEASE}`,
+
+                "",
+
+                `Result: ${success ? "PASS" : "FAIL"}`,
+
+                "",
+
+                `Checks passed: ${passed}/${total}`,
+
+                "",
+
+                "| Validation | Result |",
+
+                "|---|---|",
+
+                ...results.map(
+                  item =>
+                    `| ${item.name} | ${item.status} |`
+                ),
+
+                "",
+
+                "## Scope",
+
+                "",
+
+                "- Anonymous Chromium browser context",
+
+                "- Production landing page",
+
+                "- Synthetic resume rendering",
+
+                "- Local design and language preferences",
+
+                "- Browser storage inventory",
+
+                "- No real account authentication",
+
+                "- Authenticated session validation pending",
+
+                "- No application source changes",
+
+                "- No database writes requested"
+
+              ];
+
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                lines.join("\n") + "\n"
+              );
+
+            }
+
+            process.exitCode = success ? 0 : 1;
+
+          }
+
+          execute();
+          JS
+
+          node validate.cjs
+
+      - name: Cleanup temporary validation files
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          rm -rf "$RUNNER_TEMP/worknely-storage"
+
+          echo "Temporary validation files removed."
+
+          echo "Application repository unchanged."
