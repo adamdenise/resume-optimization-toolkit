@@ -1,6 +1,8 @@
+
 name: Worknely Pricing Privacy Validation
 
-# WORKNELY V7.21.6.13.3.1.3
+# WORKNELY V7.21.6.13.3.2.1
+# GitHub Actions Maintenance Remediation
 # Pricing Privacy Runtime Validation
 # Read-only production validation
 
@@ -17,9 +19,10 @@ jobs:
 
     steps:
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
+          package-manager-cache: false
 
       - name: Install browser validation tools
         run: |
@@ -33,7 +36,7 @@ jobs:
           const { chromium } = require('playwright');
           const assert = require('node:assert/strict');
 
-          const VERSION = '7.21.6.13.3.1.3';
+          const VERSION = '7.21.6.13.3.2.1';
 
           const BASE =
             'https://adamdenise.github.io/resume-optimization-toolkit/';
@@ -321,7 +324,9 @@ jobs:
         if: success()
         run: |
           echo "## Worknely Pricing Privacy Validation" >> "$GITHUB_STEP_SUMMARY"
-          echo "Release: V7.21.6.13.3.1.3" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release: V7.21.6.13.3.2.1" >> "$GITHUB_STEP_SUMMARY"
+          echo "Setup Node action: v6" >> "$GITHUB_STEP_SUMMARY"
+          echo "Test Node.js version: 22" >> "$GITHUB_STEP_SUMMARY"
           echo "Runtime validation: PASS" >> "$GITHUB_STEP_SUMMARY"
           echo "Google Fonts remediation: PASS" >> "$GITHUB_STEP_SUMMARY"
           echo "Scope: Anonymous Chromium pricing session" >> "$GITHUB_STEP_SUMMARY"
