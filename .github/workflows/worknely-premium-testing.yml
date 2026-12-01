@@ -1,4 +1,5 @@
-# WORKNELY MODULE 10.4.1
+# WORKNELY MODULE 10.4.1.1
+# Premium Export Interaction Remediation
 # Premium Compatibility Report Testing
 # ATS Heuristic Validation
 # Unicode PDF Download Regression Testing
@@ -410,7 +411,12 @@ jobs:
                   }
                 ),
 
-                page.locator('#printPdf').click()
+                page.locator('#printPdf').evaluate(button => {
+                  if (button.disabled) {
+                    throw new Error('Premium PDF button is disabled');
+                  }
+                  button.click();
+                })
               ]);
 
             assert.equal(
@@ -847,7 +853,7 @@ jobs:
             ).length;
 
             const report = {
-              module: '10.4.1',
+              module: '10.4.1.1',
               expectedScenarios: 15,
               expectedPDFs: 12,
               passed,
@@ -867,7 +873,7 @@ jobs:
             const summary = [
               '## Worknely Premium Testing',
               '',
-              'Module 10.4.1',
+              'Module 10.4.1.1',
               '',
               `Scenarios passed: ${passed}/15`,
               `Scenarios failed: ${failed}`,
