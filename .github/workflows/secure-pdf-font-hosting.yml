@@ -1,0 +1,652 @@
+
+name: Worknely Secure PDF Font Hosting
+
+# WORKNELY V7.21.6.13.3.2.2.1.4
+# Secure Noto Sans Font Hosting
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: worknely-secure-pdf-font-hosting
+  cancel-in-progress: false
+
+jobs:
+  integrate-fonts:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    env:
+      FONT_REPOSITORY: notofonts/noto-fonts
+      FONT_SOURCE_PATH: hinted/ttf/NotoSans
+      TARGET_DIRECTORY: assets/pdf-export/fonts/noto-sans
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: true
+
+      - name: Validate repository and existing PDF library
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REPOSITORY" = \
+            "adamdenise/resume-optimization-toolkit"
+
+          test "$(git branch --show-current)" = "main"
+
+          test -z "$(git status --porcelain)"
+
+          test -f \
+            assets/pdf-export/jspdf/4.2.1/jspdf.umd.min.js
+
+          test -f assets/pdf-export/SHA256SUMS.txt
+
+          (
+            cd assets/pdf-export
+            sha256sum --strict --check SHA256SUMS.txt
+          )
+
+          echo "REPOSITORY VALIDATION: PASS"
+          echo "BRANCH VALIDATION: PASS"
+          echo "CLEAN WORKTREE: PASS"
+          echo "EXISTING PDF LIBRARY INTEGRITY: PASS"
+
+      - name: Resolve official font source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gh api \
+            "repos/$FONT_REPOSITORY/commits/main" \
+            > "$RUNNER_TEMP/worknely-font-source.json"
+
+          SOURCE_COMMIT="$(
+            python3 -c '
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path(os.environ["RUNNER_TEMP"]) / "worknely-font-source.json"
+          print(json.loads(path.read_text())["sha"])
+          '
+          )"
+
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+
+          echo "FONT_SOURCE_COMMIT=$SOURCE_COMMIT" \
+            >> "$GITHUB_ENV"
+
+          echo "OFFICIAL FONT REPOSITORY: $FONT_REPOSITORY"
+          echo "PINNED SOURCE COMMIT: $SOURCE_COMMIT"
+          echo "FONT SOURCE RESOLUTION: PASS"
+
+      - name: Download pinned Noto Sans fonts
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE_DIRECTORY="$RUNNER_TEMP/worknely-noto-sans"
+
+          mkdir -p "$SOURCE_DIRECTORY"
+
+          BASE="https://raw.githubusercontent.com/$FONT_REPOSITORY/$FONT_SOURCE_COMMIT"
+
+          for FONT in \
+            NotoSans-Regular.ttf \
+            NotoSans-Bold.ttf
+          do
+            curl \
+              --fail \
+              --silent \
+              --show-error \
+              --location \
+              --proto '=https' \
+              --proto-redir '=https' \
+              --tlsv1.2 \
+              --connect-timeout 15 \
+              --max-time 60 \
+              --max-filesize 10485760 \
+              "$BASE/$FONT_SOURCE_PATH/$FONT" \
+              --output "$SOURCE_DIRECTORY/$FONT"
+          done
+
+          curl \
+            --fail \
+            --silent \
+            --show-error \
+            --location \
+            --proto '=https' \
+            --proto-redir '=https' \
+            --tlsv1.2 \
+            --connect-timeout 15 \
+            --max-time 60 \
+            --max-filesize 1048576 \
+            "$BASE/LICENSE" \
+            --output "$SOURCE_DIRECTORY/OFL.txt"
+
+          echo "PINNED REGULAR FONT DOWNLOAD: PASS"
+          echo "PINNED BOLD FONT DOWNLOAD: PASS"
+          echo "FONT LICENSE DOWNLOAD: PASS"
+
+      - name: Verify source Git blob integrity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          repository = os.environ["FONT_REPOSITORY"]
+          commit = os.environ["FONT_SOURCE_COMMIT"]
+          source_path = os.environ["FONT_SOURCE_PATH"]
+
+          root = (
+              Path(os.environ["RUNNER_TEMP"])
+              / "worknely-noto-sans"
+          )
+
+          files = {
+              "NotoSans-Regular.ttf":
+                  source_path + "/NotoSans-Regular.ttf",
+              "NotoSans-Bold.ttf":
+                  source_path + "/NotoSans-Bold.ttf",
+              "OFL.txt": "LICENSE"
+          }
+
+          metadata = {}
+
+          for filename, remote_path in files.items():
+              raw = subprocess.check_output([
+                  "gh", "api",
+                  f"repos/{repository}/contents/{remote_path}",
+                  "-f", f"ref={commit}",
+                  "--method", "GET"
+              ])
+
+              remote = json.loads(raw)
+              data = (root / filename).read_bytes()
+
+              assert remote["type"] == "file"
+              assert remote["size"] == len(data)
+
+              header = (
+                  f"blob {len(data)}\0"
+              ).encode("ascii")
+
+              blob_sha = hashlib.sha1(
+                  header + data
+              ).hexdigest()
+
+              assert blob_sha == remote["sha"]
+
+              metadata[filename] = {
+                  "source_path": remote_path,
+                  "git_blob_sha": blob_sha,
+                  "sha256": hashlib.sha256(data).hexdigest(),
+                  "size_bytes": len(data)
+              }
+
+              print(f"{filename} SOURCE INTEGRITY: PASS")
+
+          provenance = {
+              "repository": repository,
+              "commit": commit,
+              "files": metadata
+          }
+
+          (root / "font-source-metadata.json").write_text(
+              json.dumps(provenance, indent=2) + "\n"
+          )
+
+          print("OFFICIAL SOURCE BLOB VERIFICATION: PASS")
+          PY
+
+      - name: Validate TrueType font structure
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import os
+          import struct
+          from pathlib import Path
+
+          root = (
+              Path(os.environ["RUNNER_TEMP"])
+              / "worknely-noto-sans"
+          )
+
+          required_tables = {
+              "head", "hhea", "maxp", "hmtx",
+              "cmap", "name", "OS/2",
+              "glyf", "loca", "post"
+          }
+
+          for filename in (
+              "NotoSans-Regular.ttf",
+              "NotoSans-Bold.ttf"
+          ):
+              data = (root / filename).read_bytes()
+
+              assert 1000 <= len(data) <= 10485760
+              assert data[:4] == b"\x00\x01\x00\x00"
+
+              count = struct.unpack_from(">H", data, 4)[0]
+
+              assert 1 <= count <= 128
+              assert 12 + count * 16 <= len(data)
+
+              tables = {}
+
+              for index in range(count):
+                  position = 12 + index * 16
+
+                  tag, checksum, offset, length = \
+                      struct.unpack_from(
+                          ">4sIII", data, position
+                      )
+
+                  name = tag.decode("ascii")
+
+                  assert name not in tables
+                  assert offset + length <= len(data)
+
+                  tables[name] = (offset, length)
+
+              assert required_tables.issubset(tables)
+              assert "fvar" not in tables
+
+              head_offset, head_length = tables["head"]
+
+              assert head_length >= 54
+
+              magic = struct.unpack_from(
+                  ">I", data, head_offset + 12
+              )[0]
+
+              assert magic == 0x5F0F3CF5
+
+              os2_offset, os2_length = tables["OS/2"]
+
+              assert os2_length >= 10
+
+              weight = struct.unpack_from(
+                  ">H", data, os2_offset + 4
+              )[0]
+
+              embedding = struct.unpack_from(
+                  ">H", data, os2_offset + 8
+              )[0]
+
+              expected_weight = (
+                  700 if "Bold" in filename else 400
+              )
+
+              assert weight == expected_weight
+              assert embedding == 0
+
+              print(f"{filename} TRUETYPE: PASS")
+              print(f"{filename} STATIC FONT: PASS")
+              print(f"{filename} WEIGHT {weight}: PASS")
+              print(f"{filename} EMBEDDING FLAGS: PASS")
+
+          license_text = (
+              root / "OFL.txt"
+          ).read_text(encoding="utf-8-sig")
+
+          assert "SIL OPEN FONT LICENSE" in \
+              license_text.upper()
+
+          assert "Version 1.1" in license_text
+
+          print("SIL OPEN FONT LICENSE 1.1: PASS")
+          PY
+
+      - name: Validate six-language character coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import os
+          import struct
+          from pathlib import Path
+
+          root = (
+              Path(os.environ["RUNNER_TEMP"])
+              / "worknely-noto-sans"
+          )
+
+          samples = {
+              "EN": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+              "RO": "ĂÂÎȘȚăâîșț",
+              "IT": "ÀÈÉÌÒÙàèéìòù",
+              "DE": "ÄÖÜẞäöüß",
+              "FR": "ÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸàâæçéèêëîïôœùûüÿ",
+              "ES": "ÁÉÍÓÚÜÑáéíóúüñ¿¡"
+          }
+
+          def u16(data, offset):
+              return struct.unpack_from(">H", data, offset)[0]
+
+          def u32(data, offset):
+              return struct.unpack_from(">I", data, offset)[0]
+
+          def find_cmap(data):
+              count = u16(data, 4)
+
+              for index in range(count):
+                  pos = 12 + index * 16
+
+                  tag, _, offset, length = \
+                      struct.unpack_from(">4sIII", data, pos)
+
+                  if tag == b"cmap":
+                      return data[offset:offset + length]
+
+              raise ValueError("Missing cmap")
+
+          def unicode_tables(cmap):
+              result = []
+
+              for index in range(u16(cmap, 2)):
+                  pos = 4 + index * 8
+
+                  platform = u16(cmap, pos)
+                  encoding = u16(cmap, pos + 2)
+                  offset = u32(cmap, pos + 4)
+
+                  if platform == 0 or (
+                      platform == 3 and encoding in (1, 10)
+                  ):
+                      fmt = u16(cmap, offset)
+
+                      if fmt == 4:
+                          length = u16(cmap, offset + 2)
+                      elif fmt == 12:
+                          length = u32(cmap, offset + 4)
+                      else:
+                          continue
+
+                      assert offset + length <= len(cmap)
+
+                      result.append(
+                          cmap[offset:offset + length]
+                      )
+
+              assert result
+              return result
+
+          def glyph(table, code):
+              fmt = u16(table, 0)
+
+              if fmt == 12:
+                  groups = u32(table, 12)
+
+                  for index in range(groups):
+                      pos = 16 + index * 12
+
+                      start, end, first = struct.unpack_from(
+                          ">III", table, pos
+                      )
+
+                      if start <= code <= end:
+                          return first + code - start
+
+                  return 0
+
+              if fmt == 4 and code <= 0xFFFF:
+                  segments = u16(table, 6) // 2
+
+                  end_base = 14
+                  start_base = end_base + segments * 2 + 2
+                  delta_base = start_base + segments * 2
+                  range_base = delta_base + segments * 2
+
+                  for index in range(segments):
+                      end = u16(
+                          table, end_base + index * 2
+                      )
+
+                      start = u16(
+                          table, start_base + index * 2
+                      )
+
+                      if start <= code <= end:
+                          delta = u16(
+                              table, delta_base + index * 2
+                          )
+
+                          position = range_base + index * 2
+                          distance = u16(table, position)
+
+                          if distance == 0:
+                              return (code + delta) & 0xFFFF
+
+                          address = (
+                              position + distance
+                              + (code - start) * 2
+                          )
+
+                          if address + 2 > len(table):
+                              return 0
+
+                          value = u16(table, address)
+
+                          if value == 0:
+                              return 0
+
+                          return (value + delta) & 0xFFFF
+
+              return 0
+
+          for filename in (
+              "NotoSans-Regular.ttf",
+              "NotoSans-Bold.ttf"
+          ):
+              data = (root / filename).read_bytes()
+
+              tables = unicode_tables(find_cmap(data))
+
+              for language, sample in samples.items():
+                  missing = [
+                      char for char in sample
+                      if not any(
+                          glyph(table, ord(char))
+                          for table in tables
+                      )
+                  ]
+
+                  if missing:
+                      raise SystemExit(
+                          f"{filename} {language}: "
+                          f"missing characters {missing}"
+                      )
+
+                  print(
+                      f"{filename} {language} COVERAGE: PASS"
+                  )
+
+          print("SIX-LANGUAGE CHARACTER COVERAGE: 12/12 PASS")
+          PY
+
+      - name: Generate SHA256 integrity manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-noto-sans"
+
+          sha256sum \
+            NotoSans-Regular.ttf \
+            NotoSans-Bold.ttf \
+            OFL.txt \
+            font-source-metadata.json \
+            > SHA256SUMS.txt
+
+          sha256sum --strict --check SHA256SUMS.txt
+
+          echo "FONT SHA256 MANIFEST: PASS"
+
+      - name: Integrate local PDF fonts
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test ! -L assets
+          test ! -L assets/pdf-export
+          test ! -L assets/pdf-export/fonts
+
+          if [ -e "$TARGET_DIRECTORY" ] || \
+             [ -L "$TARGET_DIRECTORY" ]; then
+            echo "Target directory already exists."
+            echo "Stopping to prevent overwrite."
+            exit 1
+          fi
+
+          mkdir -p "$TARGET_DIRECTORY"
+
+          cp -a \
+            "$RUNNER_TEMP/worknely-noto-sans/." \
+            "$TARGET_DIRECTORY/"
+
+          (
+            cd "$TARGET_DIRECTORY"
+            sha256sum --strict --check SHA256SUMS.txt
+            test "$(find . -type f | wc -l)" -eq 5
+          )
+
+          (
+            cd assets/pdf-export
+            sha256sum --strict --check SHA256SUMS.txt
+          )
+
+          echo "LOCAL FONT INTEGRATION: PASS"
+          echo "POST-INTEGRATION FONT INTEGRITY: PASS"
+          echo "EXISTING JSPDF INTEGRITY: PASS"
+
+      - name: Validate repository change scope
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git add -- "$TARGET_DIRECTORY"
+
+          python3 <<'PY'
+          import os
+          import subprocess
+
+          prefix = os.environ["TARGET_DIRECTORY"] + "/"
+
+          expected = {
+              prefix + "NotoSans-Regular.ttf",
+              prefix + "NotoSans-Bold.ttf",
+              prefix + "OFL.txt",
+              prefix + "font-source-metadata.json",
+              prefix + "SHA256SUMS.txt"
+          }
+
+          raw = subprocess.check_output([
+              "git", "diff", "--cached",
+              "--name-status", "-z"
+          ]).decode()
+
+          entries = raw.rstrip("\0").split("\0")
+
+          assert len(entries) == 10
+
+          actual = set()
+
+          for index in range(0, len(entries), 2):
+              status = entries[index]
+              filename = entries[index + 1]
+
+              assert status == "A"
+              assert filename in expected
+
+              actual.add(filename)
+
+          assert actual == expected
+
+          unstaged = subprocess.check_output([
+              "git", "diff", "--name-only"
+          ]).decode().strip()
+
+          assert not unstaged
+
+          print("CHANGE SCOPE VALIDATION: PASS")
+          print("FILES ADDED: 5")
+          print("EXISTING APPLICATION FILES MODIFIED: 0")
+          print("EXISTING FILES DELETED: 0")
+          PY
+
+      - name: Commit verified PDF fonts
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git commit \
+            -m "V7.21.6.13.3.2.2.1.4 - Secure Noto Sans Font Hosting"
+
+          git push origin HEAD:main
+
+          echo "SECURE FONT COMMIT: PASS"
+          echo "REPOSITORY PUSH: PASS"
+
+      - name: Final font integration summary
+        if: success()
+        shell: bash
+        run: |
+          echo "WORKNELY SECURE NOTO SANS FONT HOSTING"
+          echo "RELEASE: V7.21.6.13.3.2.2.1.4"
+          echo "SOURCE COMMIT: $FONT_SOURCE_COMMIT"
+          echo "REGULAR FONT: PASS"
+          echo "BOLD FONT: PASS"
+          echo "OFL 1.1 LICENSE: PASS"
+          echo "UNICODE COVERAGE: 12/12 PASS"
+          echo "FONT INTEGRITY: PASS"
+          echo "EXISTING JSPDF INTEGRITY: PASS"
+          echo "LOCAL FONT HOSTING: PASS"
+          echo "FILES INTEGRATED: 5"
+          echo "PDF ENGINE MIGRATION: PENDING"
+          echo "BROWSER RUNTIME VALIDATION: PENDING"
+
+          {
+            echo "## Worknely Secure Noto Sans Font Hosting"
+            echo "Release: V7.21.6.13.3.2.2.1.4"
+            echo ""
+            echo "- Source: $FONT_REPOSITORY"
+            echo "- Commit: $FONT_SOURCE_COMMIT"
+            echo "- Noto Sans Regular: PASS"
+            echo "- Noto Sans Bold: PASS"
+            echo "- SIL OFL 1.1: PASS"
+            echo "- Unicode character coverage: 12/12"
+            echo "- SHA256 integrity: PASS"
+            echo "- Existing jsPDF integrity: PASS"
+            echo "- Integrated files: 5"
+            echo "- Existing application files modified: 0"
+            echo "- PDF engine migration: PENDING"
+            echo "- Browser runtime validation: PENDING"
+          } >> "$GITHUB_STEP_SUMMARY"
