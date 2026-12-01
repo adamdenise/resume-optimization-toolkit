@@ -1,0 +1,120 @@
+# WORKNELY MODULE 10.1
+# Automated Quality Engine Foundation
+
+name: Worknely Automated Quality Engine
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-quality-engine
+  cancel-in-progress: true
+
+jobs:
+  quality-validation:
+    name: Worknely Quality Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify required files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          files=(
+            "index.html"
+            "script.js"
+            "worknely-pdf-export.js"
+            "worknely-premium-pdf.js"
+            "assets/pdf-export/jspdf/4.2.1/jspdf.umd.min.js"
+            "assets/pdf-export/fonts/noto-sans/NotoSans-Regular.ttf"
+            "assets/pdf-export/fonts/noto-sans/NotoSans-Bold.ttf"
+          )
+
+          for file in "${files[@]}"; do
+            test -s "$file"
+            echo "PASS: $file"
+          done
+
+      - name: Validate JavaScript syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          node --check script.js
+          node --check worknely-pdf-export.js
+          node --check worknely-premium-pdf.js
+
+          echo "PASS: JavaScript syntax"
+
+      - name: Validate Premium PDF migration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          file="worknely-premium-pdf.js"
+
+          grep -Fq "4.2.1" "$file"
+          grep -Fq "NotoSans-Regular.ttf" "$file"
+          grep -Fq "NotoSans-Bold.ttf" "$file"
+          grep -Fq "normalize('NFC')" "$file"
+          grep -Fq "pdf.addFont" "$file"
+
+          if grep -Fq "BaseFont /Helvetica" "$file"; then
+            echo "FAIL: Legacy Helvetica detected"
+            exit 1
+          fi
+
+          echo "PASS: Premium PDF migration"
+
+      - name: Validate font signatures
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          base = Path(
+              "assets/pdf-export/fonts/noto-sans"
+          )
+
+          for name in [
+              "NotoSans-Regular.ttf",
+              "NotoSans-Bold.ttf"
+          ]:
+              data = (base / name).read_bytes()
+
+              assert 1000 <= len(data) <= 10485760
+              assert data[:4] == b"\x00\x01\x00\x00"
+
+              print(f"PASS: {name}")
+          PY
+
+      - name: Generate quality summary
+        if: success()
+        shell: bash
+        run: |
+          {
+            echo "## Worknely Quality Engine"
+            echo ""
+            echo "| Validation | Result |"
+            echo "|---|---|"
+            echo "| Required assets | PASS |"
+            echo "| JavaScript syntax | PASS |"
+            echo "| Premium PDF migration | PASS |"
+            echo "| Font signatures | PASS |"
+            echo ""
+            echo "Static validation completed."
+            echo "Browser runtime validation pending."
+          } >> "$GITHUB_STEP_SUMMARY"
