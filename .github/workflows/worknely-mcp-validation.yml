@@ -1,0 +1,120 @@
+# ============================================================
+# WORKNELY MODULE 10.6.2.2
+# MCP Dependency & Source Validation
+# ============================================================
+
+name: Worknely MCP Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-mcp-validation
+  cancel-in-progress: false
+
+jobs:
+  mcp-validation:
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+
+      - name: Checkout Worknely
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Verify Deno runtime
+        run: |
+          set -euo pipefail
+          deno --version
+
+      - name: Verify MCP source
+        run: |
+          set -euo pipefail
+
+          FILE="supabase/functions/worknely-mcp/index.ts"
+
+          test -s "$FILE"
+
+          grep -Fq '10.6.2.1' "$FILE"
+          grep -Fq '1.25.3/server/mcp.js' "$FILE"
+          grep -Fq 'WebStandardStreamableHTTPServerTransport' "$FILE"
+          grep -Fq 'worknely_get_capabilities' "$FILE"
+          grep -Fq 'sessionIdGenerator: undefined' "$FILE"
+          grep -Fq 'enableJsonResponse: true' "$FILE"
+          grep -Fq 'maxBodyBytes: 16384' "$FILE"
+
+          echo "PASS: MCP foundation source checks"
+
+      - name: Resolve MCP dependencies
+        run: |
+          set -euo pipefail
+
+          deno cache \
+            --lock="$RUNNER_TEMP/worknely-mcp.lock" \
+            supabase/functions/worknely-mcp/index.ts
+
+          echo "PASS: MCP dependency resolution"
+
+      - name: Validate TypeScript
+        run: |
+          set -euo pipefail
+
+          deno check \
+            --lock="$RUNNER_TEMP/worknely-mcp.lock" \
+            --frozen \
+            supabase/functions/worknely-mcp/index.ts
+
+          echo "PASS: MCP TypeScript validation"
+
+      - name: Verify dependency graph
+        run: |
+          set -euo pipefail
+
+          deno info --json \
+            supabase/functions/worknely-mcp/index.ts \
+            > "$RUNNER_TEMP/worknely-mcp-dependencies.json"
+
+          test -s "$RUNNER_TEMP/worknely-mcp-dependencies.json"
+
+          echo "PASS: Dependency graph generated"
+
+      - name: Upload validation artifacts
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-mcp-validation
+          path: |
+            ${{ runner.temp }}/worknely-mcp.lock
+            ${{ runner.temp }}/worknely-mcp-dependencies.json
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: MCP validation summary
+        run: |
+          {
+            echo "## Worknely MCP Validation"
+            echo ""
+            echo "- Module: 10.6.2.2"
+            echo "- Source validation: PASS"
+            echo "- Dependency resolution: PASS"
+            echo "- TypeScript validation: PASS"
+            echo "- Dependency graph: PASS"
+            echo "- Deployment: NOT PERFORMED"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "PASS: MCP Foundation validation completed"
