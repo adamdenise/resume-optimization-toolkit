@@ -1,0 +1,337 @@
+# ============================================================
+# WORKNELY MODULE 10.6.2.5.1
+# MCP Dependency & Supply Chain Security Engine
+# Version: 1.0.0
+# ============================================================
+
+name: Worknely MCP Security Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-mcp-security
+  cancel-in-progress: false
+
+jobs:
+  mcp-security-audit:
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      MCP_SOURCE: supabase/functions/worknely-mcp/index.ts
+      MCP_SDK_VERSION: '1.25.3'
+      MCP_SERVER_VERSION: '0.1.1'
+
+    steps:
+
+      # ======================================================
+      # 01. SECURE CHECKOUT
+      # ======================================================
+
+      - name: Checkout Worknely
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # ======================================================
+      # 02. PINNED DENO RUNTIME
+      # ======================================================
+
+      - name: Setup pinned Deno runtime
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+
+      - name: Verify runtime version
+        run: |
+          set -euo pipefail
+
+          deno --version
+
+          deno --version | grep -q '^deno 2\.9\.8 '
+
+          echo "PASS: Pinned Deno runtime"
+
+      # ======================================================
+      # 03. SECURITY WORKSPACE
+      # ======================================================
+
+      - name: Initialize security audit workspace
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/worknely-mcp-security"
+
+          echo "PASS: Isolated audit workspace"
+
+      # ======================================================
+      # 04. SOURCE AND DEPENDENCY VALIDATION
+      # ======================================================
+
+      - name: Verify MCP dependency declarations
+        run: |
+          set -euo pipefail
+
+          test -s "$MCP_SOURCE"
+
+          grep -Fq \
+            "npm:@modelcontextprotocol/sdk@${MCP_SDK_VERSION}/server/mcp.js" \
+            "$MCP_SOURCE"
+
+          grep -Fq \
+            "npm:@modelcontextprotocol/sdk@${MCP_SDK_VERSION}/server/webStandardStreamableHttp.js" \
+            "$MCP_SOURCE"
+
+          grep -Fq \
+            "version: \"${MCP_SERVER_VERSION}\"" \
+            "$MCP_SOURCE"
+
+          echo "PASS: MCP SDK declaration pinned"
+
+          echo "PASS: MCP server version verified"
+
+      # ======================================================
+      # 05. LOCKFILE GENERATION
+      # ======================================================
+
+      - name: Generate dependency lockfile
+        run: |
+          set -euo pipefail
+
+          AUDIT_DIR="$RUNNER_TEMP/worknely-mcp-security"
+
+          deno cache \
+            --lock="$AUDIT_DIR/deno.lock" \
+            "$MCP_SOURCE"
+
+          test -s "$AUDIT_DIR/deno.lock"
+
+          cp \
+            "$AUDIT_DIR/deno.lock" \
+            "$AUDIT_DIR/deno.lock.snapshot"
+
+          sha256sum \
+            "$AUDIT_DIR/deno.lock" \
+            > "$AUDIT_DIR/lockfile.sha256"
+
+          echo "PASS: Dependency lockfile generated"
+
+      # ======================================================
+      # 06. FROZEN DEPENDENCY VALIDATION
+      # ======================================================
+
+      - name: Verify frozen dependency resolution
+        run: |
+          set -euo pipefail
+
+          AUDIT_DIR="$RUNNER_TEMP/worknely-mcp-security"
+
+          deno check \
+            --lock="$AUDIT_DIR/deno.lock" \
+            --frozen \
+            "$MCP_SOURCE"
+
+          cmp \
+            "$AUDIT_DIR/deno.lock" \
+            "$AUDIT_DIR/deno.lock.snapshot"
+
+          echo "PASS: Frozen dependency validation"
+
+      # ======================================================
+      # 07. DEPENDENCY INVENTORY
+      # ======================================================
+
+      - name: Generate dependency inventory
+        run: |
+          set -euo pipefail
+
+          AUDIT_DIR="$RUNNER_TEMP/worknely-mcp-security"
+
+          deno info \
+            --json \
+            --lock="$AUDIT_DIR/deno.lock" \
+            --frozen \
+            "$MCP_SOURCE" \
+            > "$AUDIT_DIR/dependency-graph.json"
+
+          test -s "$AUDIT_DIR/dependency-graph.json"
+
+          echo "PASS: Dependency inventory generated"
+
+      # ======================================================
+      # 08. STATIC SOURCE SECURITY BASELINE
+      # ======================================================
+
+      - name: Verify foundation security baseline
+        run: |
+          set -euo pipefail
+
+          grep -Fq \
+            'maxBodyBytes: 16384' \
+            "$MCP_SOURCE"
+
+          echo "PASS: Request size limit retained"
+
+          grep -Fq \
+            'sessionIdGenerator: undefined' \
+            "$MCP_SOURCE"
+
+          echo "PASS: Stateless transport retained"
+
+          grep -Fq \
+            'enableJsonResponse: true' \
+            "$MCP_SOURCE"
+
+          echo "PASS: JSON response mode retained"
+
+          grep -Fq \
+            'readOnlyHint: true' \
+            "$MCP_SOURCE"
+
+          echo "PASS: Read-only tool annotation"
+
+          grep -Fq \
+            'destructiveHint: false' \
+            "$MCP_SOURCE"
+
+          echo "PASS: Non-destructive annotation"
+
+          if grep -Eq \
+            'service_role|SUPABASE_SERVICE_ROLE_KEY|Deno\.env\.get|createClient\(' \
+            "$MCP_SOURCE"; then
+
+            echo "FAIL: Unexpected privileged access pattern"
+
+            exit 1
+
+          fi
+
+          echo "PASS: No matching privileged access patterns"
+
+      # ======================================================
+      # 09. DEPENDENCY VULNERABILITY AUDIT
+      # ======================================================
+
+      - name: Audit MCP dependencies
+        run: |
+          set -euo pipefail
+
+          AUDIT_DIR="$RUNNER_TEMP/worknely-mcp-security"
+
+          deno audit --help \
+            > "$AUDIT_DIR/deno-audit-help.txt"
+
+          echo "Starting MCP dependency audit"
+
+          set +e
+
+          deno audit \
+            --lock="$AUDIT_DIR/deno.lock" \
+            --level=low \
+            2>&1 | tee "$AUDIT_DIR/dependency-audit.txt"
+
+          AUDIT_STATUS="${PIPESTATUS[0]}"
+
+          set -e
+
+          printf '%s\n' "$AUDIT_STATUS" \
+            > "$AUDIT_DIR/audit-exit-code.txt"
+
+          if [ "$AUDIT_STATUS" -ne 0 ]; then
+
+            echo "FAIL: Dependency audit requires investigation"
+
+            exit 1
+
+          fi
+
+          echo "PASS: Dependency audit completed"
+
+      # ======================================================
+      # 10. LOCKFILE INTEGRITY
+      # ======================================================
+
+      - name: Verify final lockfile integrity
+        if: always()
+        run: |
+          set -euo pipefail
+
+          AUDIT_DIR="$RUNNER_TEMP/worknely-mcp-security"
+
+          test -s "$AUDIT_DIR/lockfile.sha256"
+
+          sha256sum \
+            --check "$AUDIT_DIR/lockfile.sha256"
+
+          echo "PASS: Lockfile integrity preserved"
+
+      # ======================================================
+      # 11. SECURITY REPORT ARTIFACT
+      # ======================================================
+
+      - name: Upload MCP security audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-mcp-security-audit
+          path: |
+            ${{ runner.temp }}/worknely-mcp-security/deno.lock
+            ${{ runner.temp }}/worknely-mcp-security/lockfile.sha256
+            ${{ runner.temp }}/worknely-mcp-security/dependency-graph.json
+            ${{ runner.temp }}/worknely-mcp-security/dependency-audit.txt
+            ${{ runner.temp }}/worknely-mcp-security/audit-exit-code.txt
+            ${{ runner.temp }}/worknely-mcp-security/deno-audit-help.txt
+          retention-days: 7
+          if-no-files-found: warn
+
+      # ======================================================
+      # 12. SECURITY SUMMARY
+      # ======================================================
+
+      - name: Generate security audit summary
+        if: always()
+        run: |
+          AUDIT_DIR="$RUNNER_TEMP/worknely-mcp-security"
+
+          {
+            echo "## Worknely MCP Security Audit"
+            echo ""
+            echo "- Module: 10.6.2.5.1"
+            echo "- Deno runtime: 2.9.8"
+            echo "- MCP SDK: $MCP_SDK_VERSION"
+            echo "- MCP server: $MCP_SERVER_VERSION"
+            echo "- Deployment changes: NONE"
+            echo "- Database changes: NONE"
+            echo ""
+
+            if [ -f "$AUDIT_DIR/audit-exit-code.txt" ]; then
+
+              STATUS="$(cat "$AUDIT_DIR/audit-exit-code.txt")"
+
+              if [ "$STATUS" = "0" ]; then
+                echo "### Dependency Audit: PASS"
+              else
+                echo "### Dependency Audit: REVIEW REQUIRED"
+              fi
+
+            else
+
+              echo "### Dependency Audit: NOT COMPLETED"
+
+            fi
+
+          } >> "$GITHUB_STEP_SUMMARY"
+
+# ============================================================
+# END - WORKNELY MCP SECURITY AUDIT
+# ============================================================
