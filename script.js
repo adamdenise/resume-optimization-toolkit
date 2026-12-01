@@ -859,9 +859,10 @@ $('buildResume').addEventListener('click', () => {
   }
 });
 
-// V7.5: Await delivery before showing success.
+// V7.21.6.13.3.2.2.1.5.3: Unicode PDF Export Routing
 $('exportResume').addEventListener('click', async () => {
   const button = $('exportResume');
+  const message = $('builderMessage');
 
   if (button.disabled) return;
 
@@ -871,26 +872,33 @@ $('exportResume').addEventListener('click', async () => {
   button.disabled = true;
 
   try {
-    const lines = content.split('\n')
-      .map(s => [s, 11]);
+    const engine = window.WorknelyPDFExport;
 
-    const blob = buildPlainPdf(
-      lines,
-      'WORKNELY | Professional Resume'
-    );
+    if (typeof engine?.exportResume !== 'function') {
+      throw new Error('Professional PDF engine unavailable.');
+    }
+
+    const pdf = await engine.exportResume({
+      returnFile: true,
+      filename: 'worknely-professional-resume'
+    });
+
+    if (!pdf?.ok || !pdf.blob) {
+      throw new Error(pdf?.reason || 'PDF generation failed.');
+    }
 
     const result = await saveBlob(
-      blob,
-      'worknely-professional-resume.pdf'
+      pdf.blob,
+      pdf.filename || 'worknely-professional-resume.pdf'
     );
 
     if (result === 'cancelled') {
-      $('builderMessage').textContent =
+      message.textContent =
         'PDF sharing cancelled. You can try again.';
       return;
     }
 
-    $('builderMessage').textContent =
+    message.textContent =
       result === 'shared'
         ? 'PDF prepared and shared successfully.'
         : 'PDF download started. Check your browser downloads.';
@@ -898,7 +906,7 @@ $('exportResume').addEventListener('click', async () => {
     celebrateWorknely('pdf');
 
   } catch (error) {
-    $('builderMessage').textContent =
+    message.textContent =
       'PDF export failed: ' + error.message;
   } finally {
     button.disabled = false;
