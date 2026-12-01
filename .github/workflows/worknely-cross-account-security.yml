@@ -1,4 +1,4 @@
-# WORKNELY MODULE 10.5.3.3.3.5
+# WORKNELY MODULE 10.5.3.3.3.6
 # Dual-Account Runtime Security Engine
 
 name: Worknely Cross-Account Security
@@ -193,6 +193,7 @@ jobs:
               await page.waitForFunction(
                 () => typeof window.worknelySupabase
                   ?.auth?.signInWithPassword === 'function',
+                null,
                 { timeout: 30000 }
               );
 
@@ -436,41 +437,48 @@ jobs:
 
           async function testPrivacy(profile, a, b) {
             const accounts = [a, b];
+            const request = {
+              table: 'privacy_preferences',
+              key: 'user_id',
+              columns: 'user_id',
+              operation: 'select'
+            };
 
             for (let i = 0; i < 2; i++) {
               const own = accounts[i];
-              const foreign = accounts[1 - i];
-
-              const request = {
-                table: 'privacy_preferences',
-                key: 'user_id',
-                columns: 'user_id',
-                operation: 'select'
-              };
-
               const ownRead = await query(own, {
                 ...request,
                 id: own.userId
               });
 
-              check(profile, `privacy: account ${i} own read permitted`,
+              const present =
                 !ownRead.error &&
                 Array.isArray(ownRead.data) &&
-                ownRead.data.every(row => row.user_id === own.userId)
-              );
+                ownRead.data.length === 1 &&
+                ownRead.data[0].user_id === own.userId;
 
-              if (ownRead.data.length === 0) {
-                console.log(
-                  `INFO: ${profile} | privacy account ${i} has no fixture`
+              if (!present) {
+                console.error(
+                  `DIAGNOSTIC: ${profile} | privacy account ${i} fixture missing or inaccessible`
                 );
               }
 
+              check(profile,
+                `privacy: account ${i} own fixture verified`,
+                present
+              );
+            }
+
+            for (let i = 0; i < 2; i++) {
+              const own = accounts[i];
+              const foreign = accounts[1 - i];
               const foreignRead = await query(own, {
                 ...request,
                 id: foreign.userId
               });
 
-              check(profile, `privacy: account ${i} foreign read empty`,
+              check(profile,
+                `privacy: account ${i} foreign read empty`,
                 empty(foreignRead)
               );
             }
@@ -618,7 +626,7 @@ jobs:
             const expected = 168;
 
             const report = {
-              module: '10.5.3.3.3.5',
+              module: '10.5.3.3.3.6',
               timestamp: new Date().toISOString(),
               expected,
               passed,
