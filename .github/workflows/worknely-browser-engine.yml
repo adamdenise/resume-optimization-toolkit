@@ -1,0 +1,372 @@
+# WORKNELY MODULE 10.3
+# Playwright Browser Integration
+# Live Application Smoke Testing
+# Desktop and Mobile Browser Validation
+
+name: Worknely Automated Browser Engine
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-browser-engine
+  cancel-in-progress: true
+
+jobs:
+  browser-validation:
+    name: Worknely Browser Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Initialize isolated test environment
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/worknely-browser"
+          cd "$RUNNER_TEMP/worknely-browser"
+
+          npm init -y
+          npm install --save-exact playwright@1.64.1
+
+          npx playwright --version
+
+          echo "PASS: Playwright environment"
+
+      - name: Install Chromium and WebKit
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/worknely-browser"
+
+          npx playwright install --with-deps chromium webkit
+
+          echo "PASS: Browser installation"
+
+      - name: Create Worknely browser tests
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/worknely-browser"
+
+          cat > browser-test.cjs <<'JS'
+          const {
+            chromium,
+            webkit,
+            devices
+          } = require('playwright');
+
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs/promises');
+
+          const URL =
+            'https://adamdenise.github.io/resume-optimization-toolkit/';
+
+          const profiles = [
+            {
+              name: 'Desktop Chromium',
+              browser: chromium,
+              options: {
+                viewport: {
+                  width: 1440,
+                  height: 900
+                }
+              }
+            },
+            {
+              name: 'Mobile Chromium',
+              browser: chromium,
+              options: {
+                ...devices['Pixel 7']
+              }
+            },
+            {
+              name: 'Mobile WebKit',
+              browser: webkit,
+              options: {
+                ...devices['iPhone 13']
+              }
+            }
+          ];
+
+          const results = [];
+
+          async function runProfile(profile) {
+            const result = {
+              profile: profile.name,
+              status: 'FAIL',
+              checks: [],
+              errors: [],
+              consoleErrors: [],
+              networkFailures: []
+            };
+
+            let browser;
+            let page;
+
+            function pass(name) {
+              result.checks.push(name);
+              console.log(
+                `PASS: ${profile.name} - ${name}`
+              );
+            }
+
+            try {
+              browser = await profile.browser.launch({
+                headless: true
+              });
+
+              const context = await browser.newContext({
+                ...profile.options,
+                acceptDownloads: true
+              });
+
+              page = await context.newPage();
+
+              page.setDefaultTimeout(20000);
+
+              page.on('pageerror', error => {
+                result.errors.push(
+                  error.name + ': ' + error.message
+                );
+              });
+
+              page.on('console', message => {
+                if (message.type() === 'error') {
+                  result.consoleErrors.push(
+                    message.text().slice(0, 500)
+                  );
+                }
+              });
+
+              page.on('requestfailed', request => {
+                const url = new globalThis.URL(
+                  request.url()
+                );
+
+                result.networkFailures.push({
+                  host: url.hostname,
+                  path: url.pathname,
+                  error:
+                    request.failure()?.errorText
+                    || 'Unknown'
+                });
+              });
+
+              const response = await page.goto(URL, {
+                waitUntil: 'domcontentloaded',
+                timeout: 60000
+              });
+
+              assert.ok(response);
+              assert.ok(
+                response.ok(),
+                `HTTP ${response.status()}`
+              );
+
+              pass('Application HTTP response');
+
+              const title = await page.title();
+
+              assert.match(title, /Worknely/i);
+
+              pass('Worknely page title');
+
+              await page.locator('body').waitFor({
+                state: 'visible'
+              });
+
+              pass('Application body visible');
+
+              const requiredSelectors = [
+                '#bName',
+                '#bTitle',
+                '#exportResume',
+                '#results',
+                '#printPdf'
+              ];
+
+              for (const selector of requiredSelectors) {
+                assert.equal(
+                  await page.locator(selector).count(),
+                  1,
+                  `Missing or duplicated ${selector}`
+                );
+
+                pass(`DOM component ${selector}`);
+              }
+
+              await page.waitForFunction(
+                () =>
+                  typeof window.WorknelyPDFExport
+                    ?.exportResume === 'function',
+                null,
+                { timeout: 30000 }
+              );
+
+              pass('Professional PDF API available');
+
+              const scripts = await page.evaluate(() =>
+                [...document.scripts].map(
+                  script => script.src
+                )
+              );
+
+              assert.ok(
+                scripts.some(src =>
+                  src.includes(
+                    'worknely-premium-pdf.js'
+                  )
+                )
+              );
+
+              pass('Premium PDF script referenced');
+
+              const viewport = await page.evaluate(() => ({
+                width: window.innerWidth,
+                height: window.innerHeight,
+                documentWidth:
+                  document.documentElement.scrollWidth
+              }));
+
+              result.viewport = viewport;
+
+              console.log(
+                'VIEWPORT:',
+                JSON.stringify(viewport)
+              );
+
+              await page.screenshot({
+                path:
+                  profile.name
+                    .toLowerCase()
+                    .replaceAll(' ', '-') + '.png',
+                fullPage: true,
+                timeout: 15000
+              });
+
+              pass('Browser screenshot captured');
+
+              assert.equal(
+                result.errors.length,
+                0,
+                'Uncaught JavaScript errors detected'
+              );
+
+              pass('No uncaught JavaScript errors');
+
+              result.status = 'PASS';
+
+            } catch (error) {
+              result.failure = error.message;
+
+              console.error(
+                `FAIL: ${profile.name}: ${error.message}`
+              );
+
+            } finally {
+              if (browser) {
+                await browser.close();
+              }
+            }
+
+            results.push(result);
+          }
+
+          async function main() {
+            for (const profile of profiles) {
+              await runProfile(profile);
+            }
+
+            await fs.writeFile(
+              'browser-results.json',
+              JSON.stringify(results, null, 2)
+            );
+
+            const summary = [
+              '## Worknely Browser Engine',
+              '',
+              'Module 10.3 - Playwright Integration',
+              '',
+              '| Browser profile | Result | Checks |',
+              '|---|---|---:|',
+              ...results.map(result =>
+                `| ${result.profile} | ${result.status} | ${result.checks.length} |`
+              ),
+              '',
+              '### Diagnostics',
+              ''
+            ];
+
+            for (const result of results) {
+              summary.push(
+                `- ${result.profile}: ` +
+                `${result.errors.length} page errors, ` +
+                `${result.consoleErrors.length} console errors, ` +
+                `${result.networkFailures.length} network failures.`
+              );
+
+              if (result.failure) {
+                console.error(result.failure);
+              }
+            }
+
+            await fs.appendFile(
+              process.env.GITHUB_STEP_SUMMARY,
+              summary.join('\n') + '\n'
+            );
+
+            console.log(
+              JSON.stringify(results, null, 2)
+            );
+
+            if (results.some(
+              result => result.status !== 'PASS'
+            )) {
+              process.exitCode = 1;
+            }
+          }
+
+          main().catch(error => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          JS
+
+          node --check browser-test.cjs
+
+          echo "PASS: Browser test syntax"
+
+      - name: Execute Worknely browser tests
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/worknely-browser"
+
+          node browser-test.cjs
+
+      - name: Upload browser validation artifacts
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: worknely-browser-validation
+          path: |
+            ${{ runner.temp }}/worknely-browser/browser-results.json
+            ${{ runner.temp }}/worknely-browser/*.png
+          retention-days: 7
+          if-no-files-found: warn
