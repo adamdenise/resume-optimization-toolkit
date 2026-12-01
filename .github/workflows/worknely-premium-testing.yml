@@ -1,4 +1,5 @@
-# WORKNELY MODULE 10.4.1.1
+# WORKNELY MODULE 10.4.1.2
+# ATS Score Format Remediation
 # Premium Export Interaction Remediation
 # Premium Compatibility Report Testing
 # ATS Heuristic Validation
@@ -504,7 +505,7 @@ jobs:
             );
 
             assert.ok(
-              text.includes(data.ats + '%'),
+              text.includes(data.ats + '/100'),
               'ATS score missing'
             );
 
@@ -853,7 +854,7 @@ jobs:
             ).length;
 
             const report = {
-              module: '10.4.1.1',
+              module: '10.4.1.2',
               expectedScenarios: 15,
               expectedPDFs: 12,
               passed,
@@ -873,7 +874,7 @@ jobs:
             const summary = [
               '## Worknely Premium Testing',
               '',
-              'Module 10.4.1.1',
+              'Module 10.4.1.2',
               '',
               `Scenarios passed: ${passed}/15`,
               `Scenarios failed: ${failed}`,
