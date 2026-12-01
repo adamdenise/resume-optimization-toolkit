@@ -1,0 +1,515 @@
+# WORKNELY MODULE 10.5.3.2.2
+# Automated Session Security Engine
+
+name: Worknely Session Security
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-qa-session
+  cancel-in-progress: false
+
+jobs:
+  session-security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Verify QA configuration
+        env:
+          WORKNELY_QA_EMAIL: ${{ secrets.WORKNELY_QA_EMAIL }}
+          WORKNELY_QA_PASSWORD: ${{ secrets.WORKNELY_QA_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$WORKNELY_QA_EMAIL"
+          test -n "$WORKNELY_QA_PASSWORD"
+          echo "PASS: Secure QA configuration"
+
+      - name: Initialize isolated test environment
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/worknely-session"
+          cd "$RUNNER_TEMP/worknely-session"
+          npm init -y
+          npm install --save-exact playwright@1.64.1
+
+      - name: Install browser system dependencies
+        timeout-minutes: 8
+        run: |
+          cd "$RUNNER_TEMP/worknely-session"
+          npx playwright install-deps chromium webkit
+
+      - name: Download Playwright browsers
+        timeout-minutes: 5
+        env:
+          PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT: '60000'
+        run: |
+          cd "$RUNNER_TEMP/worknely-session"
+          npx playwright install chromium webkit
+
+      - name: Create session security tests
+        run: |
+          cd "$RUNNER_TEMP/worknely-session"
+
+          cat > session-security.cjs <<'EOF'
+          const {
+            chromium,
+            webkit,
+            devices
+          } = require('playwright');
+
+          const fs = require('node:fs');
+
+          const APP_URL =
+            'https://adamdenise.github.io/resume-optimization-toolkit/';
+
+          const TABLES = [
+            'career_analyses',
+            'job_applications',
+            'privacy_preferences',
+            'resumes'
+          ];
+
+          const profiles = [
+            {
+              name: 'Desktop Chromium',
+              browser: chromium,
+              options: {
+                viewport: {
+                  width: 1440,
+                  height: 900
+                }
+              }
+            },
+            {
+              name: 'Android Chromium',
+              browser: chromium,
+              options: devices['Pixel 7']
+            },
+            {
+              name: 'iOS WebKit',
+              browser: webkit,
+              options: devices['iPhone 13']
+            }
+          ];
+
+          const results = [];
+          const expectedChecks = 54;
+
+          function verify(profile, name, condition) {
+            const passed = condition === true;
+
+            results.push({
+              profile,
+              check: name,
+              status: passed ? 'PASS' : 'FAIL'
+            });
+
+            console.log(
+              `${passed ? 'PASS' : 'FAIL'} | ${profile} | ${name}`
+            );
+
+            if (!passed) {
+              throw new Error('Security assertion failed');
+            }
+          }
+
+          async function initialize(page) {
+            const response = await page.goto(APP_URL, {
+              waitUntil: 'domcontentloaded',
+              timeout: 60000
+            });
+
+            if (!response || !response.ok()) {
+              throw new Error('Application unavailable');
+            }
+
+            await page.waitForFunction(
+              () =>
+                typeof window.worknelySupabase?.auth?.getSession
+                  === 'function',
+              { },
+              { timeout: 30000 }
+            );
+          }
+
+          async function anonymousRead(page, table) {
+            return page.evaluate(async (tableName) => {
+              const { data, error } =
+                await window.worknelySupabase
+                  .from(tableName)
+                  .select('user_id')
+                  .limit(1);
+
+              return Boolean(
+                error?.code === '42501' ||
+                (!error &&
+                  Array.isArray(data) &&
+                  data.length === 0)
+              );
+            }, table);
+          }
+
+          async function runProfile(profile) {
+            let browser;
+            let context;
+            let page;
+            let loggedIn = false;
+
+            try {
+              browser = await profile.browser.launch({
+                headless: true
+              });
+
+              context = await browser.newContext(
+                profile.options
+              );
+
+              page = await context.newPage();
+
+              let runtimeErrors = 0;
+
+              page.on('pageerror', () => {
+                runtimeErrors++;
+              });
+
+              await initialize(page);
+
+              verify(
+                profile.name,
+                'Supabase client initialized',
+                true
+              );
+
+              const anonymous = await page.evaluate(
+                async () => {
+                  const { data, error } =
+                    await window.worknelySupabase
+                      .auth.getSession();
+
+                  return !error && !data.session;
+                }
+              );
+
+              verify(
+                profile.name,
+                'Initial anonymous session',
+                anonymous
+              );
+
+              for (const table of TABLES) {
+                verify(
+                  profile.name,
+                  `Anonymous read blocked: ${table}`,
+                  await anonymousRead(page, table)
+                );
+              }
+
+              const login = await page.evaluate(
+                async ({ email, password }) => {
+                  const { data, error } =
+                    await window.worknelySupabase
+                      .auth.signInWithPassword({
+                        email,
+                        password
+                      });
+
+                  return Boolean(
+                    !error &&
+                    data.session &&
+                    data.user?.id
+                  );
+                },
+                {
+                  email: process.env.WORKNELY_QA_EMAIL,
+                  password: process.env.WORKNELY_QA_PASSWORD
+                }
+              );
+
+              loggedIn = login;
+
+              verify(
+                profile.name,
+                'Secure QA authentication',
+                login
+              );
+
+              const identity = await page.evaluate(
+                async () => {
+                  const { data, error } =
+                    await window.worknelySupabase
+                      .auth.getUser();
+
+                  return Boolean(
+                    !error && data.user?.id
+                  );
+                }
+              );
+
+              verify(
+                profile.name,
+                'Server-validated identity',
+                identity
+              );
+
+              const refresh = await page.evaluate(
+                async () => {
+                  const client =
+                    window.worknelySupabase;
+
+                  const before =
+                    await client.auth.getSession();
+
+                  const after =
+                    await client.auth.refreshSession();
+
+                  return Boolean(
+                    !before.error &&
+                    !after.error &&
+                    before.data.session &&
+                    after.data.session &&
+                    before.data.session.user.id ===
+                      after.data.session.user.id &&
+                    after.data.session.access_token &&
+                    after.data.session.expires_at >
+                      Math.floor(Date.now() / 1000)
+                  );
+                }
+              );
+
+              verify(
+                profile.name,
+                'Token refresh preserves identity',
+                refresh
+              );
+
+              const invalidToken = await page.evaluate(
+                async () => {
+                  const { data, error } =
+                    await window.worknelySupabase
+                      .auth.getUser(
+                        'invalid.worknely.qa'
+                      );
+
+                  return Boolean(
+                    error &&
+                    [400, 401, 403].includes(
+                      error.status
+                    ) &&
+                    !data?.user
+                  );
+                }
+              );
+
+              verify(
+                profile.name,
+                'Invalid token rejected',
+                invalidToken
+              );
+
+              await page.reload({
+                waitUntil: 'domcontentloaded'
+              });
+
+              await initialize(page);
+
+              const persisted = await page.evaluate(
+                async () => {
+                  const { data, error } =
+                    await window.worknelySupabase
+                      .auth.getUser();
+
+                  return Boolean(
+                    !error && data.user?.id
+                  );
+                }
+              );
+
+              verify(
+                profile.name,
+                'Session survives reload',
+                persisted
+              );
+
+              const logout = await page.evaluate(
+                async () => {
+                  const { error } =
+                    await window.worknelySupabase
+                      .auth.signOut({
+                        scope: 'local'
+                      });
+
+                  return !error;
+                }
+              );
+
+              verify(
+                profile.name,
+                'Secure local logout',
+                logout
+              );
+
+              loggedIn = false;
+
+              const cleared = await page.evaluate(
+                async () => {
+                  const { data, error } =
+                    await window.worknelySupabase
+                      .auth.getSession();
+
+                  return !error && !data.session;
+                }
+              );
+
+              verify(
+                profile.name,
+                'Session cleared after logout',
+                cleared
+              );
+
+              for (const table of TABLES) {
+                verify(
+                  profile.name,
+                  `Post-logout read blocked: ${table}`,
+                  await anonymousRead(page, table)
+                );
+              }
+
+              verify(
+                profile.name,
+                'No uncaught JavaScript errors',
+                runtimeErrors === 0
+              );
+
+            } catch {
+              console.log(
+                `FAIL: ${profile.name} did not complete`
+              );
+
+            } finally {
+              if (loggedIn && page) {
+                await page.evaluate(async () => {
+                  await window.worknelySupabase
+                    .auth.signOut({
+                      scope: 'local'
+                    });
+                }).catch(() => {});
+              }
+
+              if (context) {
+                await context.close().catch(() => {});
+              }
+
+              if (browser) {
+                await browser.close().catch(() => {});
+              }
+            }
+          }
+
+          async function main() {
+            if (
+              !process.env.WORKNELY_QA_EMAIL ||
+              !process.env.WORKNELY_QA_PASSWORD
+            ) {
+              throw new Error('Missing QA configuration');
+            }
+
+            for (const profile of profiles) {
+              await runProfile(profile);
+            }
+
+            const passed = results.filter(
+              item => item.status === 'PASS'
+            ).length;
+
+            const failed = results.filter(
+              item => item.status === 'FAIL'
+            ).length;
+
+            const report = {
+              module: '10.5.3.2.2',
+              timestamp: new Date().toISOString(),
+              expectedChecks,
+              executedChecks: results.length,
+              passedChecks: passed,
+              failedChecks: failed,
+              results
+            };
+
+            fs.writeFileSync(
+              'session-security-results.json',
+              JSON.stringify(report, null, 2)
+            );
+
+            console.log(
+              `SESSION SECURITY: ${passed}/${expectedChecks}`
+            );
+
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                [
+                  '## Worknely Session Security',
+                  '',
+                  'Module 10.5.3.2.2',
+                  '',
+                  `Expected: ${expectedChecks}`,
+                  `Executed: ${results.length}`,
+                  `Passed: ${passed}`,
+                  `Failed: ${failed}`,
+                  ''
+                ].join('\n')
+              );
+            }
+
+            if (
+              passed !== expectedChecks ||
+              failed !== 0
+            ) {
+              process.exitCode = 1;
+            }
+          }
+
+          main().catch(() => {
+            console.error(
+              'Session security execution failed'
+            );
+
+            process.exitCode = 1;
+          });
+          EOF
+
+          node --check session-security.cjs
+
+      - name: Execute session security tests
+        timeout-minutes: 10
+        env:
+          WORKNELY_QA_EMAIL: ${{ secrets.WORKNELY_QA_EMAIL }}
+          WORKNELY_QA_PASSWORD: ${{ secrets.WORKNELY_QA_PASSWORD }}
+        run: |
+          cd "$RUNNER_TEMP/worknely-session"
+          node session-security.cjs
+
+      - name: Upload sanitized security report
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-session-security-report
+          path: ${{ runner.temp }}/worknely-session/session-security-results.json
+          retention-days: 7
+          if-no-files-found: warn
