@@ -1,0 +1,930 @@
+# WORKNELY MODULE 10.4.1
+# Premium Compatibility Report Testing
+# ATS Heuristic Validation
+# Unicode PDF Download Regression Testing
+
+name: Worknely Automated Premium Testing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-premium-testing
+  cancel-in-progress: true
+
+jobs:
+  premium-validation:
+    name: Worknely Premium Report Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Initialize isolated test environment
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/worknely-premium-tests"
+          cd "$RUNNER_TEMP/worknely-premium-tests"
+
+          mkdir -p reports
+
+          npm init -y
+          npm install --save-exact playwright@1.64.1
+
+          npx playwright --version
+
+          echo "PASS: Playwright environment"
+
+      - name: Install browsers and PDF tools
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-premium-tests"
+
+          npx playwright install --with-deps chromium webkit
+
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
+
+          pdftotext -v
+          pdfinfo -v
+          pdffonts -v
+
+          echo "PASS: PDF inspection tools"
+
+      - name: Create Premium compatibility tests
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-premium-tests"
+
+          cat > premium-test.cjs <<'JS'
+          const {
+            chromium,
+            webkit,
+            devices
+          } = require('playwright');
+
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs/promises');
+          const path = require('node:path');
+          const { execFileSync } =
+            require('node:child_process');
+
+          const APP_URL =
+            'https://adamdenise.github.io/resume-optimization-toolkit/';
+
+          const REPORTS = path.resolve('reports');
+
+          const profiles = [
+            {
+              name: 'desktop-chromium',
+              browser: chromium,
+              options: {
+                viewport: {
+                  width: 1440,
+                  height: 900
+                }
+              }
+            },
+            {
+              name: 'mobile-chromium',
+              browser: chromium,
+              options: {
+                ...devices['Pixel 7']
+              }
+            },
+            {
+              name: 'mobile-webkit',
+              browser: webkit,
+              options: {
+                ...devices['iPhone 13']
+              }
+            }
+          ];
+
+          const unicodeMarker =
+            'Ștefănescu Mădălina Müller François García';
+
+          const scenarios = [
+            {
+              name: 'full-match',
+              resume: 'Skills\nSEO, Python, Excel, SQL',
+              job: 'SEO, Python, Excel, SQL',
+              expected: 100
+            },
+            {
+              name: 'partial-match',
+              resume: 'Skills\nPython, Excel',
+              job: 'SEO, Python, Excel, SQL',
+              expected: 50
+            },
+            {
+              name: 'zero-match',
+              resume: 'Professional experience',
+              job: 'SEO, Python, Excel, SQL',
+              expected: 0
+            },
+            {
+              name: 'unicode-export',
+              resume: 'Skills\nPython, Excel',
+              job: 'SEO, Python, Excel, SQL',
+              expected: 50,
+              unicode: true
+            },
+            {
+              name: 'empty-input',
+              resume: '',
+              job: '',
+              negative: true
+            }
+          ];
+
+          const results = [];
+
+          function command(name, args) {
+            return execFileSync(
+              name,
+              args,
+              {
+                encoding: 'utf8',
+                timeout: 30000,
+                maxBuffer: 8 * 1024 * 1024,
+                env: {
+                  ...process.env,
+                  LC_ALL: 'C.UTF-8'
+                }
+              }
+            );
+          }
+
+          function normalize(value) {
+            return String(value)
+              .normalize('NFC')
+              .replace(/\s+/g, ' ')
+              .trim();
+          }
+
+          async function setInputs(page, scenario) {
+            await page.evaluate(data => {
+              const fields = {
+                resume: data.resume,
+                job: data.job
+              };
+
+              for (const [id, value] of
+                Object.entries(fields)) {
+
+                const element =
+                  document.getElementById(id);
+
+                if (!element) {
+                  throw new Error(
+                    'Missing input: ' + id
+                  );
+                }
+
+                element.value = value;
+
+                element.dispatchEvent(
+                  new Event('input', {
+                    bubbles: true
+                  })
+                );
+
+                element.dispatchEvent(
+                  new Event('change', {
+                    bubbles: true
+                  })
+                );
+              }
+            }, {
+              resume: scenario.resume,
+              job: scenario.job
+            });
+          }
+
+          async function openApplication(page) {
+            const response = await page.goto(
+              APP_URL,
+              {
+                waitUntil: 'load',
+                timeout: 60000
+              }
+            );
+
+            assert.ok(
+              response?.ok(),
+              'Worknely unavailable'
+            );
+
+            const selectors = [
+              '#resume',
+              '#job',
+              '#analyze',
+              '#score',
+              '#atsScore',
+              '#matched',
+              '#missing',
+              '#recommendations',
+              '#printPdf',
+              '#results'
+            ];
+
+            for (const selector of selectors) {
+              assert.equal(
+                await page.locator(selector).count(),
+                1,
+                'Missing or duplicated ' + selector
+              );
+            }
+          }
+
+          async function readAnalysis(page) {
+            return page.evaluate(() => {
+              const text = id =>
+                document.getElementById(id)
+                  ?.textContent.trim() || '';
+
+              const chips = id =>
+                Array.from(
+                  document.querySelectorAll(
+                    '#' + id + ' .chip'
+                  ),
+                  item => item.textContent.trim()
+                ).filter(Boolean);
+
+              return {
+                score: parseInt(
+                  text('score'),
+                  10
+                ),
+
+                ats: parseInt(
+                  text('atsScore'),
+                  10
+                ),
+
+                words: parseInt(
+                  text('wordCount'),
+                  10
+                ),
+
+                matchedCount: parseInt(
+                  text('matchedCount'),
+                  10
+                ),
+
+                missingCount: parseInt(
+                  text('missingCount'),
+                  10
+                ),
+
+                matched: chips('matched'),
+
+                missing: chips('missing'),
+
+                recommendations: Array.from(
+                  document.querySelectorAll(
+                    '#recommendations li'
+                  ),
+                  item => item.textContent.trim()
+                ),
+
+                findings: Array.from(
+                  document.querySelectorAll(
+                    '#structureFindings > *'
+                  ),
+                  item => item.textContent.trim()
+                )
+              };
+            });
+          }
+
+          function validateAnalysis(
+            data,
+            scenario
+          ) {
+            assert.equal(
+              data.score,
+              scenario.expected,
+              'Unexpected compatibility score'
+            );
+
+            assert.ok(
+              Number.isInteger(data.ats) &&
+              data.ats >= 0 &&
+              data.ats <= 100,
+              'Invalid ATS readiness score'
+            );
+
+            assert.ok(
+              data.words > 0,
+              'Resume word count invalid'
+            );
+
+            assert.equal(
+              data.matchedCount,
+              data.matched.length,
+              'Matched count mismatch'
+            );
+
+            assert.equal(
+              data.missingCount,
+              data.missing.length,
+              'Missing count mismatch'
+            );
+
+            const total =
+              data.matchedCount +
+              data.missingCount;
+
+            assert.ok(
+              total > 0,
+              'No recognized job skills'
+            );
+
+            assert.equal(
+              data.score,
+              Math.round(
+                data.matchedCount /
+                total * 100
+              ),
+              'Compatibility formula mismatch'
+            );
+
+            assert.ok(
+              data.recommendations.length > 0,
+              'Recommendations missing'
+            );
+
+            assert.ok(
+              data.findings.length > 0,
+              'Structure findings missing'
+            );
+          }
+
+          async function injectUnicodeFixture(page) {
+            await page.evaluate(marker => {
+              const recommendation =
+                document.createElement('li');
+
+              recommendation.textContent =
+                'Unicode QA fixture: ' + marker;
+
+              document.getElementById(
+                'recommendations'
+              ).appendChild(recommendation);
+
+            }, unicodeMarker);
+          }
+
+          async function downloadPremiumPDF(
+            page,
+            id
+          ) {
+            const [download] =
+              await Promise.all([
+                page.waitForEvent(
+                  'download',
+                  {
+                    timeout: 60000
+                  }
+                ),
+
+                page.locator('#printPdf').click()
+              ]);
+
+            assert.equal(
+              download.suggestedFilename(),
+              'worknely-premium-compatibility-report.pdf',
+              'Unexpected PDF filename'
+            );
+
+            const filename = path.join(
+              REPORTS,
+              id + '.pdf'
+            );
+
+            await download.saveAs(filename);
+
+            assert.equal(
+              await download.failure(),
+              null,
+              'Browser download failed'
+            );
+
+            const buffer =
+              await fs.readFile(filename);
+
+            assert.ok(
+              buffer.length > 1000,
+              'PDF unexpectedly small'
+            );
+
+            assert.equal(
+              buffer.subarray(0, 5)
+                .toString('ascii'),
+              '%PDF-',
+              'Invalid PDF signature'
+            );
+
+            return {
+              filename,
+              bytes: buffer.length
+            };
+          }
+
+          function inspectPremiumPDF(
+            filename,
+            data,
+            scenario
+          ) {
+            const text = normalize(
+              command(
+                'pdftotext',
+                [
+                  '-enc',
+                  'UTF-8',
+                  filename,
+                  '-'
+                ]
+              )
+            );
+
+            const lower = text.toLowerCase();
+
+            const info = command(
+              'pdfinfo',
+              [filename]
+            );
+
+            const fonts = command(
+              'pdffonts',
+              [filename]
+            );
+
+            assert.ok(
+              lower.includes('worknely'),
+              'Worknely branding missing'
+            );
+
+            assert.ok(
+              lower.includes('compatibility'),
+              'Compatibility heading missing'
+            );
+
+            assert.ok(
+              text.includes(data.score + '%'),
+              'Compatibility score missing'
+            );
+
+            assert.ok(
+              text.includes(data.ats + '%'),
+              'ATS score missing'
+            );
+
+            assert.ok(
+              lower.includes('recommendations'),
+              'Recommendations heading missing'
+            );
+
+            for (const skill of data.matched) {
+              assert.ok(
+                lower.includes(
+                  normalize(skill).toLowerCase()
+                ),
+                'Matched skill missing: ' + skill
+              );
+            }
+
+            for (const skill of data.missing) {
+              assert.ok(
+                lower.includes(
+                  normalize(skill).toLowerCase()
+                ),
+                'Missing skill absent: ' + skill
+              );
+            }
+
+            const fontRows = fonts
+              .split('\n')
+              .slice(2)
+              .filter(line => line.trim());
+
+            const embeddedUnicodeFonts =
+              fontRows.filter(line =>
+                /\byes\s+(?:yes|no)\s+yes\s+\d+\s+\d+\s*$/
+                  .test(line)
+              );
+
+            assert.ok(
+              embeddedUnicodeFonts.length > 0,
+              'Embedded Unicode fonts missing'
+            );
+
+            const pagesMatch = info.match(
+              /^Pages:\s+(\d+)/m
+            );
+
+            assert.ok(
+              pagesMatch,
+              'Page count unavailable'
+            );
+
+            const pages = Number(
+              pagesMatch[1]
+            );
+
+            assert.ok(pages >= 1);
+
+            const dimensions = info.match(
+              /^Page size:\s+([\d.]+)\s+x\s+([\d.]+)\s+pts/m
+            );
+
+            assert.ok(
+              dimensions,
+              'Page dimensions unavailable'
+            );
+
+            assert.ok(
+              Math.abs(
+                Number(dimensions[1]) - 595.28
+              ) < 2,
+              'Expected A4 page width'
+            );
+
+            assert.ok(
+              Math.abs(
+                Number(dimensions[2]) - 841.89
+              ) < 2,
+              'Expected A4 page height'
+            );
+
+            if (scenario.unicode) {
+              for (const word of
+                unicodeMarker.split(' ')) {
+
+                assert.ok(
+                  text.includes(word),
+                  'Unicode text missing: ' + word
+                );
+              }
+            }
+
+            return {
+              pages,
+              embeddedUnicodeFonts:
+                embeddedUnicodeFonts.length,
+
+              unicodeTested:
+                Boolean(scenario.unicode),
+
+              textLength: text.length
+            };
+          }
+
+          async function runCase(
+            browser,
+            profile,
+            scenario
+          ) {
+            const id =
+              profile.name + '-' + scenario.name;
+
+            const result = {
+              id,
+              profile: profile.name,
+              scenario: scenario.name,
+              status: 'FAIL'
+            };
+
+            let context;
+            let page;
+
+            const runtimeErrors = [];
+
+            try {
+              context = await browser.newContext({
+                ...profile.options,
+                locale: 'en-US',
+                acceptDownloads: true
+              });
+
+              // Test the browser download fallback.
+              // Do not open a native share sheet.
+
+              await context.addInitScript(() => {
+                Object.defineProperty(
+                  navigator,
+                  'canShare',
+                  {
+                    configurable: true,
+                    value: () => false
+                  }
+                );
+              });
+
+              page = await context.newPage();
+
+              page.setDefaultTimeout(20000);
+
+              page.on(
+                'pageerror',
+                error => {
+                  runtimeErrors.push(
+                    error.message
+                  );
+                }
+              );
+
+              await openApplication(page);
+
+              await setInputs(page, scenario);
+
+              // Trigger the actual analysis handler.
+              // DOM click also works in inactive views.
+
+              await page.locator(
+                '#analyze'
+              ).evaluate(button => {
+                button.click();
+              });
+
+              if (scenario.negative) {
+                const state =
+                  await page.evaluate(() => ({
+                    hidden:
+                      document.getElementById(
+                        'results'
+                      ).classList.contains('hidden'),
+
+                    message:
+                      document.getElementById(
+                        'message'
+                      ).textContent.trim()
+                  }));
+
+                assert.ok(
+                  state.hidden,
+                  'Empty input produced a report'
+                );
+
+                assert.ok(
+                  state.message.length > 0,
+                  'Missing validation message'
+                );
+
+                result.negativeValidation = true;
+
+              } else {
+                await page.waitForFunction(
+                  () => {
+                    const el =
+                      document.getElementById(
+                        'results'
+                      );
+
+                    return el &&
+                      !el.classList.contains(
+                        'hidden'
+                      );
+                  },
+                  null,
+                  {
+                    timeout: 20000
+                  }
+                );
+
+                const analysis =
+                  await readAnalysis(page);
+
+                validateAnalysis(
+                  analysis,
+                  scenario
+                );
+
+                result.analysis = analysis;
+
+                if (scenario.unicode) {
+                  await injectUnicodeFixture(page);
+                }
+
+                const exported =
+                  await downloadPremiumPDF(
+                    page,
+                    id
+                  );
+
+                result.bytes = exported.bytes;
+
+                Object.assign(
+                  result,
+                  inspectPremiumPDF(
+                    exported.filename,
+                    analysis,
+                    scenario
+                  )
+                );
+              }
+
+              assert.equal(
+                runtimeErrors.length,
+                0,
+                'Uncaught JavaScript errors'
+              );
+
+              result.status = 'PASS';
+
+              console.log(
+                'PASS: ' + id
+              );
+
+            } catch (error) {
+              result.failure = error.message;
+
+              console.error(
+                'FAIL: ' + id + ': ' +
+                error.message
+              );
+
+              if (page) {
+                await page.screenshot({
+                  path: path.join(
+                    REPORTS,
+                    id + '-failure.png'
+                  ),
+                  fullPage: true,
+                  timeout: 15000
+                }).catch(() => {});
+              }
+
+            } finally {
+              result.runtimeErrors = runtimeErrors;
+
+              results.push(result);
+
+              if (context) {
+                await context.close();
+              }
+            }
+          }
+
+          async function runProfile(profile) {
+            let browser;
+
+            try {
+              browser =
+                await profile.browser.launch({
+                  headless: true
+                });
+
+              for (const scenario of scenarios) {
+                await runCase(
+                  browser,
+                  profile,
+                  scenario
+                );
+              }
+
+            } catch (error) {
+              results.push({
+                id: profile.name + '-setup',
+                profile: profile.name,
+                status: 'FAIL',
+                failure: error.message
+              });
+
+            } finally {
+              if (browser) {
+                await browser.close();
+              }
+            }
+          }
+
+          async function main() {
+            await fs.mkdir(
+              REPORTS,
+              {
+                recursive: true
+              }
+            );
+
+            for (const profile of profiles) {
+              await runProfile(profile);
+            }
+
+            const passed = results.filter(
+              result => result.status === 'PASS'
+            ).length;
+
+            const failed = results.filter(
+              result => result.status === 'FAIL'
+            ).length;
+
+            const verifiedPDFs = results.filter(
+              result =>
+                result.status === 'PASS' &&
+                result.pages > 0
+            ).length;
+
+            const report = {
+              module: '10.4.1',
+              expectedScenarios: 15,
+              expectedPDFs: 12,
+              passed,
+              failed,
+              verifiedPDFs,
+              results
+            };
+
+            await fs.writeFile(
+              path.join(
+                REPORTS,
+                'premium-results.json'
+              ),
+              JSON.stringify(report, null, 2)
+            );
+
+            const summary = [
+              '## Worknely Premium Testing',
+              '',
+              'Module 10.4.1',
+              '',
+              `Scenarios passed: ${passed}/15`,
+              `Scenarios failed: ${failed}`,
+              `PDFs verified: ${verifiedPDFs}/12`,
+              '',
+              '| Scenario | Result | PDF pages |',
+              '|---|---|---:|',
+              ...results.map(result =>
+                `| ${result.id} | ` +
+                `${result.status} | ` +
+                `${result.pages || '-'} |`
+              ),
+              ''
+            ];
+
+            await fs.appendFile(
+              process.env.GITHUB_STEP_SUMMARY,
+              summary.join('\n')
+            );
+
+            console.log(
+              JSON.stringify(report, null, 2)
+            );
+
+            if (
+              failed > 0 ||
+              passed !== 15 ||
+              verifiedPDFs !== 12
+            ) {
+              process.exitCode = 1;
+            }
+          }
+
+          main().catch(error => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          JS
+
+          node --check premium-test.cjs
+
+          echo "PASS: Premium test syntax"
+
+      - name: Execute Premium compatibility tests
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-premium-tests"
+
+          node premium-test.cjs
+
+      - name: Upload Premium validation artifacts
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-premium-validation
+          path: |
+            ${{ runner.temp }}/worknely-premium-tests/reports/
+          retention-days: 7
+          if-no-files-found: warn
