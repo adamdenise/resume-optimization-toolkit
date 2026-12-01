@@ -1,6 +1,6 @@
 name: Worknely DOMPurify Security Validation
 
-# WORKNELY V7.21.6.13.3.2.2.1.2.2
+# WORKNELY V7.21.6.13.3.2.2.1.2.3
 # Optional Dependency Security Validation
 
 on:
@@ -39,7 +39,91 @@ jobs:
           name: worknely-jspdf-4.2.1-verified
           run-id: '46523068584'
           github-token: ${{ github.token }}
-          path: /tmp/worknely-pdf-verified
+          path: /tmp/worknely-pdf-archive
+          skip-decompress: true
+          digest-mismatch: error
+
+      - name: Secure artifact extraction
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import hashlib
+          import stat
+          import zipfile
+          from pathlib import Path
+
+          archive_dir = Path("/tmp/worknely-pdf-archive")
+          destination = Path("/tmp/worknely-pdf-verified")
+          archives = list(archive_dir.rglob("*.zip"))
+
+          if len(archives) != 1:
+              raise SystemExit("Expected exactly one ZIP archive")
+
+          archive = archives[0]
+          expected_digest = (
+              "abbee8dee1e2f5de5ac32c8a0be6288"
+              "e4e68ec08d5b1034788585af4d3b0bfd0"
+          )
+
+          actual_digest = hashlib.sha256(
+              archive.read_bytes()
+          ).hexdigest()
+
+          if actual_digest != expected_digest:
+              raise SystemExit("ZIP SHA256 mismatch")
+
+          print("ARCHIVE SHA256: PASS")
+
+          expected_files = {
+              "SHA256SUMS.txt",
+              "jspdf/4.2.1/LICENSE",
+              "jspdf/4.2.1/dependency-tree.json",
+              "jspdf/4.2.1/jspdf.umd.min.js",
+              "jspdf/4.2.1/package-lock.json",
+              "jspdf/4.2.1/package-metadata.json",
+              "jspdf/4.2.1/package.json",
+              "jspdf/4.2.1/security-audit.json"
+          }
+
+          with zipfile.ZipFile(archive) as z:
+              entries = [
+                  item for item in z.infolist()
+                  if not item.is_dir()
+              ]
+
+              names = [item.filename for item in entries]
+
+              if (
+                  len(names) != len(expected_files)
+                  or set(names) != expected_files
+              ):
+                  raise SystemExit("Unexpected archive contents")
+
+              for item in z.infolist():
+                  if stat.S_ISLNK(item.external_attr >> 16):
+                      raise SystemExit("Symbolic link rejected")
+
+              if sum(i.file_size for i in entries) > 10 * 1024 * 1024:
+                  raise SystemExit("Archive size limit exceeded")
+
+              if z.testzip() is not None:
+                  raise SystemExit("ZIP integrity failure")
+
+              destination.mkdir(parents=True, exist_ok=False)
+
+              for item in entries:
+                  target = destination / item.filename
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  with target.open("xb") as file:
+                      file.write(z.read(item))
+
+          print("ARCHIVE FILE ALLOWLIST: PASS")
+          print("ARCHIVE ZIP INTEGRITY: PASS")
+          print("SECURE EXTRACTION: PASS")
+          print("EXTRACTED FILES: 8")
+          PY
 
       - name: Verify artifact integrity
         shell: bash
@@ -203,7 +287,7 @@ jobs:
           echo "APPLICATION FILES MODIFIED: NO"
 
           echo "## Worknely DOMPurify Security Validation" >> "$GITHUB_STEP_SUMMARY"
-          echo "Release: V7.21.6.13.3.2.2.1.2.2" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release: V7.21.6.13.3.2.2.1.2.3" >> "$GITHUB_STEP_SUMMARY"
           echo "jsPDF candidate: PASS" >> "$GITHUB_STEP_SUMMARY"
           echo "DOMPurify candidate: PASS" >> "$GITHUB_STEP_SUMMARY"
           echo "Reported vulnerabilities: 0" >> "$GITHUB_STEP_SUMMARY"
