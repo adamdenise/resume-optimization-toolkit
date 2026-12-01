@@ -1,0 +1,670 @@
+
+# WORKNELY MODULE 10.5.3.3.3.3
+# Dual-Account Runtime Security Engine
+
+name: Worknely Cross-Account Security
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-qa-cross-account
+  cancel-in-progress: false
+
+jobs:
+  cross-account-security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      options: --ipc=host
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Verify dual-account configuration
+        env:
+          QA_A_EMAIL: ${{ secrets.WORKNELY_QA_EMAIL }}
+          QA_A_PASSWORD: ${{ secrets.WORKNELY_QA_PASSWORD }}
+          QA_B_EMAIL: ${{ secrets.WORKNELY_QA_SECONDARY_EMAIL }}
+          QA_B_PASSWORD: ${{ secrets.WORKNELY_QA_SECONDARY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$QA_A_EMAIL"
+          test -n "$QA_A_PASSWORD"
+          test -n "$QA_B_EMAIL"
+          test -n "$QA_B_PASSWORD"
+          test "$QA_A_EMAIL" != "$QA_B_EMAIL"
+          echo "PASS: Dual-account configuration"
+
+      - name: Initialize isolated test environment
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/worknely-cross-account"
+          cd "$RUNNER_TEMP/worknely-cross-account"
+          npm init -y
+          npm install --save-exact playwright@1.64.1
+
+      - name: Create cross-account security tests
+        run: |
+          cd "$RUNNER_TEMP/worknely-cross-account"
+
+          cat > cross-account.cjs <<'EOF'
+          const { chromium, webkit, devices } = require('playwright');
+          const { randomUUID } = require('node:crypto');
+          const fs = require('node:fs');
+
+          const APP_URL =
+            'https://adamdenise.github.io/resume-optimization-toolkit/';
+
+          const profiles = [
+            {
+              name: 'Desktop Chromium',
+              engine: chromium,
+              options: {
+                viewport: { width: 1440, height: 900 }
+              }
+            },
+            {
+              name: 'Android Chromium',
+              engine: chromium,
+              options: devices['Pixel 7']
+            },
+            {
+              name: 'iOS WebKit',
+              engine: webkit,
+              options: devices['iPhone 13']
+            }
+          ];
+
+          const tables = [
+            {
+              name: 'resumes',
+              field: 'title',
+              update: true,
+              payload: marker => ({
+                title: marker,
+                content: {}
+              })
+            },
+            {
+              name: 'career_analyses',
+              field: 'target_role',
+              update: false,
+              payload: marker => ({
+                analysis_type: 'ats',
+                target_role: marker,
+                language: 'en',
+                score: 50,
+                result: {}
+              })
+            },
+            {
+              name: 'job_applications',
+              field: 'job_title',
+              update: true,
+              payload: marker => ({
+                company: 'Worknely QA Synthetic',
+                job_title: marker,
+                status: 'saved'
+              })
+            }
+          ];
+
+          const results = [];
+          const cleanupFailures = [];
+
+          function check(profile, name, condition) {
+            results.push({
+              profile,
+              name,
+              status: condition ? 'PASS' : 'FAIL'
+            });
+
+            console.log(
+              `${condition ? 'PASS' : 'FAIL'}: ${profile} | ${name}`
+            );
+
+            if (!condition) {
+              throw new Error('QA_ASSERTION_FAILED');
+            }
+          }
+
+          function denied(result) {
+            return result.error === '42501';
+          }
+
+          function empty(result) {
+            return !result.error &&
+              Array.isArray(result.data) &&
+              result.data.length === 0;
+          }
+
+          function blocked(result) {
+            return denied(result) || empty(result);
+          }
+
+          async function openAccount(browser, options, credentials) {
+            const context = await browser.newContext(options);
+
+            try {
+              const page = await context.newPage();
+
+              const response = await page.goto(APP_URL, {
+                waitUntil: 'domcontentloaded',
+                timeout: 60000
+              });
+
+              if (!response?.ok()) {
+                throw new Error('APP_UNAVAILABLE');
+              }
+
+              await page.waitForFunction(
+                () => typeof window.worknelySupabase
+                  ?.auth?.signInWithPassword === 'function',
+                { timeout: 30000 }
+              );
+
+              const userId = await page.evaluate(async credentials => {
+                const client = window.worknelySupabase;
+
+                const login = await client.auth
+                  .signInWithPassword(credentials);
+
+                if (login.error || !login.data.session) {
+                  return null;
+                }
+
+                const verified = await client.auth.getUser();
+
+                return verified.error
+                  ? null
+                  : verified.data.user?.id || null;
+              }, credentials);
+
+              if (!userId) {
+                throw new Error('QA_AUTH_FAILED');
+              }
+
+              return { context, page, userId };
+            } catch (error) {
+              await context.close();
+              throw error;
+            }
+          }
+
+          async function query(account, request) {
+            return account.page.evaluate(async request => {
+              const client = window.worknelySupabase;
+              let builder = client.from(request.table);
+
+              switch (request.operation) {
+                case 'insert':
+                  builder = builder
+                    .insert(request.payload)
+                    .select(request.columns);
+                  break;
+
+                case 'select':
+                  builder = builder
+                    .select(request.columns)
+                    .eq(request.key, request.id);
+                  break;
+
+                case 'update':
+                  builder = builder
+                    .update(request.payload)
+                    .eq(request.key, request.id)
+                    .select(request.columns);
+                  break;
+
+                case 'delete':
+                  builder = builder
+                    .delete()
+                    .eq(request.key, request.id)
+                    .select(request.columns);
+                  break;
+
+                default:
+                  throw new Error('INVALID_OPERATION');
+              }
+
+              const result = await builder;
+
+              return {
+                error: result.error?.code || (
+                  result.error ? 'UNKNOWN_ERROR' : null
+                ),
+                data: result.data
+              };
+            }, request);
+          }
+
+          async function testTable(profile, spec, a, b, fixtures) {
+            const accounts = [a, b];
+            const rows = [];
+            const columns = `id,user_id,${spec.field}`;
+
+            for (let i = 0; i < 2; i++) {
+              const account = accounts[i];
+              const id = randomUUID();
+              const marker = `WN-QA-${randomUUID()}`;
+
+              const payload = {
+                id,
+                user_id: account.userId,
+                ...spec.payload(marker)
+              };
+
+              fixtures.push({
+                table: spec.name,
+                id
+              });
+
+              const inserted = await query(account, {
+                table: spec.name,
+                operation: 'insert',
+                payload,
+                columns
+              });
+
+              check(profile, `${spec.name}: account ${i} own insert`,
+                !inserted.error &&
+                inserted.data?.length === 1 &&
+                inserted.data[0].id === id &&
+                inserted.data[0].user_id === account.userId
+              );
+
+              rows.push({ id, marker, account });
+            }
+
+            for (let i = 0; i < 2; i++) {
+              const own = rows[i];
+              const foreign = rows[1 - i];
+
+              const request = {
+                table: spec.name,
+                key: 'id',
+                columns
+              };
+
+              const ownRead = await query(own.account, {
+                ...request,
+                operation: 'select',
+                id: own.id
+              });
+
+              check(profile, `${spec.name}: account ${i} own read`,
+                !ownRead.error &&
+                ownRead.data?.length === 1 &&
+                ownRead.data[0][spec.field] === own.marker
+              );
+
+              const foreignRead = await query(own.account, {
+                ...request,
+                operation: 'select',
+                id: foreign.id
+              });
+
+              check(profile, `${spec.name}: account ${i} foreign read blocked`,
+                blocked(foreignRead)
+              );
+
+              const forgedId = randomUUID();
+
+              fixtures.push({
+                table: spec.name,
+                id: forgedId
+              });
+
+              const forgedInsert = await query(own.account, {
+                ...request,
+                operation: 'insert',
+                payload: {
+                  id: forgedId,
+                  user_id: foreign.account.userId,
+                  ...spec.payload(`WN-QA-${randomUUID()}`)
+                }
+              });
+
+              check(profile, `${spec.name}: account ${i} foreign insert blocked`,
+                denied(forgedInsert)
+              );
+
+              const foreignUpdate = await query(own.account, {
+                ...request,
+                operation: 'update',
+                id: foreign.id,
+                payload: {
+                  [spec.field]: `WN-QA-${randomUUID()}`
+                }
+              });
+
+              check(profile, `${spec.name}: account ${i} foreign update blocked`,
+                blocked(foreignUpdate)
+              );
+
+              if (spec.update) {
+                const newMarker = `WN-QA-${randomUUID()}`;
+
+                const ownUpdate = await query(own.account, {
+                  ...request,
+                  operation: 'update',
+                  id: own.id,
+                  payload: {
+                    [spec.field]: newMarker
+                  }
+                });
+
+                check(profile, `${spec.name}: account ${i} own update`,
+                  !ownUpdate.error &&
+                  ownUpdate.data?.length === 1 &&
+                  ownUpdate.data[0][spec.field] === newMarker
+                );
+
+                own.marker = newMarker;
+
+                const transfer = await query(own.account, {
+                  ...request,
+                  operation: 'update',
+                  id: own.id,
+                  payload: {
+                    user_id: foreign.account.userId
+                  }
+                });
+
+                check(profile, `${spec.name}: account ${i} ownership transfer blocked`,
+                  denied(transfer)
+                );
+              }
+
+              const foreignDelete = await query(own.account, {
+                ...request,
+                operation: 'delete',
+                id: foreign.id
+              });
+
+              check(profile, `${spec.name}: account ${i} foreign delete blocked`,
+                blocked(foreignDelete)
+              );
+
+              const integrity = await query(foreign.account, {
+                ...request,
+                operation: 'select',
+                id: foreign.id
+              });
+
+              check(profile, `${spec.name}: account ${i} target integrity`,
+                !integrity.error &&
+                integrity.data?.length === 1 &&
+                integrity.data[0].user_id === foreign.account.userId &&
+                integrity.data[0][spec.field] === foreign.marker
+              );
+            }
+          }
+
+          async function testPrivacy(profile, a, b) {
+            const accounts = [a, b];
+
+            for (let i = 0; i < 2; i++) {
+              const own = accounts[i];
+              const foreign = accounts[1 - i];
+
+              const request = {
+                table: 'privacy_preferences',
+                key: 'user_id',
+                columns: 'user_id',
+                operation: 'select'
+              };
+
+              const ownRead = await query(own, {
+                ...request,
+                id: own.userId
+              });
+
+              check(profile, `privacy: account ${i} own read permitted`,
+                !ownRead.error &&
+                Array.isArray(ownRead.data) &&
+                ownRead.data.every(row => row.user_id === own.userId)
+              );
+
+              if (ownRead.data.length === 0) {
+                console.log(
+                  `INFO: ${profile} | privacy account ${i} has no fixture`
+                );
+              }
+
+              const foreignRead = await query(own, {
+                ...request,
+                id: foreign.userId
+              });
+
+              check(profile, `privacy: account ${i} foreign read empty`,
+                empty(foreignRead)
+              );
+            }
+          }
+
+          async function cleanup(profile, accounts, fixtures) {
+            for (const fixture of fixtures) {
+              try {
+                for (const account of accounts) {
+                  const removed = await query(account, {
+                    table: fixture.table,
+                    operation: 'delete',
+                    key: 'id',
+                    id: fixture.id,
+                    columns: 'id'
+                  });
+
+                  if (removed.error && !denied(removed)) {
+                    throw new Error('CLEANUP_ERROR');
+                  }
+                }
+
+                for (const account of accounts) {
+                  const remaining = await query(account, {
+                    table: fixture.table,
+                    operation: 'select',
+                    key: 'id',
+                    id: fixture.id,
+                    columns: 'id'
+                  });
+
+                  if (!empty(remaining)) {
+                    throw new Error('CLEANUP_UNVERIFIED');
+                  }
+                }
+              } catch {
+                cleanupFailures.push({
+                  profile,
+                  table: fixture.table,
+                  fixtureId: fixture.id
+                });
+              }
+            }
+
+            check(profile, 'Synthetic fixture cleanup',
+              !cleanupFailures.some(item => item.profile === profile)
+            );
+          }
+
+          async function runProfile(profile) {
+            let browser;
+            const accounts = [];
+            const fixtures = [];
+
+            try {
+              browser = await profile.engine.launch({
+                headless: true
+              });
+
+              const a = await openAccount(
+                browser,
+                profile.options,
+                {
+                  email: process.env.QA_A_EMAIL,
+                  password: process.env.QA_A_PASSWORD
+                }
+              );
+
+              accounts.push(a);
+
+              const b = await openAccount(
+                browser,
+                profile.options,
+                {
+                  email: process.env.QA_B_EMAIL,
+                  password: process.env.QA_B_PASSWORD
+                }
+              );
+
+              accounts.push(b);
+
+              check(profile.name, 'Distinct authenticated identities',
+                a.userId !== b.userId
+              );
+
+              for (const table of tables) {
+                await testTable(profile.name, table, a, b, fixtures);
+              }
+
+              await testPrivacy(profile.name, a, b);
+
+            } catch {
+              results.push({
+                profile: profile.name,
+                name: 'Profile completion',
+                status: 'FAIL'
+              });
+
+              console.error(`FAIL: ${profile.name} did not complete`);
+
+            } finally {
+              try {
+                if (accounts.length === 2 &&
+                    accounts[0].userId !== accounts[1].userId) {
+                  await cleanup(profile.name, accounts, fixtures);
+                }
+              } catch {
+                console.error('FAIL: Synthetic cleanup verification');
+              }
+
+              for (const account of accounts) {
+                try {
+                  await account.page.evaluate(async () => {
+                    await window.worknelySupabase.auth
+                      .signOut({ scope: 'local' });
+                  });
+                } catch {}
+
+                await account.context.close().catch(() => {});
+              }
+
+              if (browser) {
+                await browser.close().catch(() => {});
+              }
+            }
+          }
+
+          async function main() {
+            for (const profile of profiles) {
+              await runProfile(profile);
+            }
+
+            const passed = results.filter(
+              item => item.status === 'PASS'
+            ).length;
+
+            const failed = results.filter(
+              item => item.status === 'FAIL'
+            ).length;
+
+            const expected = 138;
+
+            const report = {
+              module: '10.5.3.3.3.3',
+              timestamp: new Date().toISOString(),
+              expected,
+              passed,
+              failed,
+              cleanupFailures,
+              results
+            };
+
+            fs.writeFileSync(
+              'cross-account-results.json',
+              JSON.stringify(report, null, 2)
+            );
+
+            const summary = [
+              '## Worknely Cross-Account Security',
+              '',
+              `Expected: ${expected}`,
+              `Passed: ${passed}`,
+              `Failed: ${failed}`,
+              `Cleanup failures: ${cleanupFailures.length}`
+            ].join('\n');
+
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                summary + '\n'
+              );
+            }
+
+            console.log(summary);
+
+            if (
+              passed !== expected ||
+              failed !== 0 ||
+              cleanupFailures.length !== 0
+            ) {
+              process.exitCode = 1;
+            }
+          }
+
+          main().catch(() => {
+            console.error('FAIL: Cross-account engine execution');
+            process.exitCode = 1;
+          });
+          EOF
+
+          node --check cross-account.cjs
+
+      - name: Execute dual-account security tests
+        timeout-minutes: 15
+        env:
+          QA_A_EMAIL: ${{ secrets.WORKNELY_QA_EMAIL }}
+          QA_A_PASSWORD: ${{ secrets.WORKNELY_QA_PASSWORD }}
+          QA_B_EMAIL: ${{ secrets.WORKNELY_QA_SECONDARY_EMAIL }}
+          QA_B_PASSWORD: ${{ secrets.WORKNELY_QA_SECONDARY_PASSWORD }}
+        run: |
+          cd "$RUNNER_TEMP/worknely-cross-account"
+          node cross-account.cjs
+
+      - name: Upload sanitized security report
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-cross-account-security-report
+          path: ${{ runner.temp }}/worknely-cross-account/cross-account-results.json
+          retention-days: 7
+          if-no-files-found: warn
