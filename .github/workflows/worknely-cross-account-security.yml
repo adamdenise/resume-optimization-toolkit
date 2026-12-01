@@ -1,5 +1,4 @@
-
-# WORKNELY MODULE 10.5.3.3.3.3
+# WORKNELY MODULE 10.5.3.3.3.4
 # Dual-Account Runtime Security Engine
 
 name: Worknely Cross-Account Security
@@ -189,7 +188,7 @@ jobs:
                   .signInWithPassword(credentials);
 
                 if (login.error || !login.data.session) {
-                  return null;
+                  throw new Error('QA_LOGIN_' + (String(login.error?.code || '').match(/^[a-z0-9_]{1,60}$/i)?.[0] || 'UNKNOWN'));
                 }
 
                 const verified = await client.auth.getUser();
@@ -526,6 +525,7 @@ jobs:
               );
 
               accounts.push(a);
+              console.log('DIAGNOSTIC: Account A authenticated');
 
               const b = await openAccount(
                 browser,
@@ -537,6 +537,7 @@ jobs:
               );
 
               accounts.push(b);
+              console.log('DIAGNOSTIC: Account B authenticated');
 
               check(profile.name, 'Distinct authenticated identities',
                 a.userId !== b.userId
@@ -548,7 +549,9 @@ jobs:
 
               await testPrivacy(profile.name, a, b);
 
-            } catch {
+            } catch (error) {
+              const diagnostic = String(error?.message || '').match(/\b(?:QA_LOGIN_[a-z0-9_]+|QA_AUTH_FAILED|APP_UNAVAILABLE|QA_ASSERTION_FAILED)\b/i)?.[0] || (error?.name === 'TimeoutError' ? 'TIMEOUT' : 'UNCLASSIFIED_ERROR');
+              console.error(`DIAGNOSTIC: ${profile.name} | ${diagnostic}`);
               results.push({
                 profile: profile.name,
                 name: 'Profile completion',
@@ -597,10 +600,10 @@ jobs:
               item => item.status === 'FAIL'
             ).length;
 
-            const expected = 138;
+            const expected = 168;
 
             const report = {
-              module: '10.5.3.3.3.3',
+              module: '10.5.3.3.3.4',
               timestamp: new Date().toISOString(),
               expected,
               passed,
