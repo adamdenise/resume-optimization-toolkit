@@ -1,0 +1,476 @@
+
+name: Worknely Secure PDF Library Integration
+
+# WORKNELY V7.21.6.13.3.2.2.1.3
+# Secure Local PDF Library Integration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: worknely-secure-pdf-library-integration
+  cancel-in-progress: false
+
+jobs:
+  integrate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    env:
+      JSPDF_VERSION: '4.2.1'
+      SOURCE_RUN_ID: '46523068584'
+      VALIDATION_RUN_ID: '46655045310'
+      ARTIFACT_ID: '15428875966'
+      ARTIFACT_NAME: worknely-jspdf-4.2.1-verified
+      EXPECTED_DIGEST: abbee8dee1e2f5de5ac32c8a0be6288e4e68ec08d5b1034788585af4d3b0bfd0
+      TARGET_DIRECTORY: assets/pdf-export
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: true
+
+      - name: Validate repository and branch
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REPOSITORY" = \
+            "adamdenise/resume-optimization-toolkit"
+
+          test "$(git branch --show-current)" = "main"
+
+          test -z "$(git status --porcelain)"
+
+          echo "REPOSITORY VALIDATION: PASS"
+          echo "BRANCH VALIDATION: PASS"
+          echo "CLEAN WORKTREE: PASS"
+
+      - name: Validate source and security runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for RUN_ID in "$SOURCE_RUN_ID" "$VALIDATION_RUN_ID"
+          do
+            gh api \
+              "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+              > "$RUNNER_TEMP/worknely-run-$RUN_ID.json"
+          done
+
+          python3 <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          repository = os.environ["GITHUB_REPOSITORY"]
+          temp = Path(os.environ["RUNNER_TEMP"])
+
+          expected_runs = {
+              os.environ["SOURCE_RUN_ID"]:
+                  ".github/workflows/pdf-security-remediation.yml",
+              os.environ["VALIDATION_RUN_ID"]:
+                  ".github/workflows/pdf-dompurify-security-validation.yml"
+          }
+
+          for run_id, workflow in expected_runs.items():
+              data = json.loads(
+                  (temp / f"worknely-run-{run_id}.json")
+                  .read_text()
+              )
+
+              assert str(data["id"]) == run_id
+              assert data["status"] == "completed"
+              assert data["conclusion"] == "success"
+              assert data["head_branch"] == "main"
+              assert data["repository"]["full_name"] == repository
+              assert data["head_repository"]["full_name"] == repository
+              assert data["path"].split("@")[0] == workflow
+              assert data["event"] == "workflow_dispatch"
+
+              print(f"WORKFLOW RUN {run_id}: PASS")
+
+          print("SOURCE WORKFLOW VALIDATION: PASS")
+          print("SECURITY WORKFLOW VALIDATION: PASS")
+          PY
+
+      - name: Validate artifact metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gh api \
+            "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" \
+            > "$RUNNER_TEMP/worknely-artifact.json"
+
+          python3 <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          path = (
+              Path(os.environ["RUNNER_TEMP"])
+              / "worknely-artifact.json"
+          )
+
+          data = json.loads(path.read_text())
+
+          assert str(data["id"]) == os.environ["ARTIFACT_ID"]
+          assert data["name"] == os.environ["ARTIFACT_NAME"]
+          assert data["expired"] is False
+
+          assert str(data["workflow_run"]["id"]) == \
+              os.environ["SOURCE_RUN_ID"]
+
+          assert data["digest"] == \
+              "sha256:" + os.environ["EXPECTED_DIGEST"]
+
+          expires = datetime.fromisoformat(
+              data["expires_at"].replace("Z", "+00:00")
+          )
+
+          assert expires > datetime.now(timezone.utc)
+
+          print("ARTIFACT IDENTITY: PASS")
+          print("ARTIFACT PROVENANCE: PASS")
+          print("ARTIFACT DIGEST METADATA: PASS")
+          print("ARTIFACT EXPIRATION: PASS")
+          PY
+
+      - name: Download verified PDF archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: worknely-jspdf-4.2.1-verified
+          run-id: '46523068584'
+          github-token: ${{ github.token }}
+          path: /tmp/worknely-pdf-integration-archive
+          skip-decompress: true
+          digest-mismatch: error
+
+      - name: Verify and securely extract archive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import os
+          import hashlib
+          import stat
+          import zipfile
+          from pathlib import Path
+
+          source = Path(
+              "/tmp/worknely-pdf-integration-archive"
+          )
+
+          destination = Path(
+              "/tmp/worknely-pdf-integration-verified"
+          )
+
+          archives = list(source.rglob("*.zip"))
+
+          assert len(archives) == 1
+
+          archive = archives[0]
+
+          assert not archive.is_symlink()
+          assert archive.stat().st_size <= 10 * 1024 * 1024
+
+          actual_digest = hashlib.sha256(
+              archive.read_bytes()
+          ).hexdigest()
+
+          assert actual_digest == \
+              os.environ["EXPECTED_DIGEST"]
+
+          print("ARCHIVE SHA256: PASS")
+
+          expected_files = {
+              "SHA256SUMS.txt",
+              "jspdf/4.2.1/LICENSE",
+              "jspdf/4.2.1/dependency-tree.json",
+              "jspdf/4.2.1/jspdf.umd.min.js",
+              "jspdf/4.2.1/package-lock.json",
+              "jspdf/4.2.1/package-metadata.json",
+              "jspdf/4.2.1/package.json",
+              "jspdf/4.2.1/security-audit.json"
+          }
+
+          with zipfile.ZipFile(archive) as z:
+              entries = [
+                  i for i in z.infolist()
+                  if not i.is_dir()
+              ]
+
+              names = [i.filename for i in entries]
+
+              assert len(names) == len(expected_files)
+              assert set(names) == expected_files
+
+              for item in z.infolist():
+                  assert not stat.S_ISLNK(
+                      item.external_attr >> 16
+                  )
+
+              assert sum(
+                  i.file_size for i in entries
+              ) <= 10 * 1024 * 1024
+
+              assert z.testzip() is None
+
+              destination.mkdir(
+                  parents=True,
+                  exist_ok=False
+              )
+
+              for item in entries:
+                  target = destination / item.filename
+
+                  target.parent.mkdir(
+                      parents=True,
+                      exist_ok=True
+                  )
+
+                  with target.open("xb") as file:
+                      file.write(z.read(item))
+
+          print("ARCHIVE FILE ALLOWLIST: PASS")
+          print("ARCHIVE ZIP INTEGRITY: PASS")
+          print("SECURE EXTRACTION: PASS")
+          print("EXTRACTED FILES: 8")
+          PY
+
+      - name: Verify individual file checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd /tmp/worknely-pdf-integration-verified
+
+          sha256sum --strict --check SHA256SUMS.txt
+
+          echo "ARTIFACT FILE INTEGRITY: PASS"
+
+      - name: Validate library and audit metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import json
+          from pathlib import Path
+
+          root = Path(
+              "/tmp/worknely-pdf-integration-verified"
+              "/jspdf/4.2.1"
+          )
+
+          package = json.loads(
+              (root / "package.json").read_text()
+          )
+
+          lock = json.loads(
+              (root / "package-lock.json").read_text()
+          )
+
+          audit = json.loads(
+              (root / "security-audit.json").read_text()
+          )
+
+          assert package["name"] == "jspdf"
+          assert package["version"] == "4.2.1"
+          assert package["license"] == "MIT"
+
+          assert lock["packages"][
+              "node_modules/jspdf"
+          ]["version"] == "4.2.1"
+
+          assert lock["packages"][
+              "node_modules/dompurify"
+          ]["version"] == "3.5.0"
+
+          assert not audit.get("error")
+
+          assert audit["metadata"][
+              "vulnerabilities"
+          ]["total"] == 0
+
+          assert not audit.get(
+              "vulnerabilities", {}
+          ).get("jspdf")
+
+          assert not audit.get(
+              "vulnerabilities", {}
+          ).get("dompurify")
+
+          assert (root / "jspdf.umd.min.js").stat().st_size > 10000
+          assert (root / "LICENSE").stat().st_size > 0
+
+          print("JSPDF VERSION 4.2.1: PASS")
+          print("DOMPURIFY VERSION 3.5.0: PASS")
+          print("MIT LICENSE: PASS")
+          print("SECURITY AUDIT METADATA: PASS")
+          print("REPORTED VULNERABILITIES: 0")
+          PY
+
+      - name: Integrate verified PDF library
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE="/tmp/worknely-pdf-integration-verified"
+
+          if [ -e "$TARGET_DIRECTORY" ] || \
+             [ -L "$TARGET_DIRECTORY" ]; then
+            echo "Target directory already exists."
+            echo "Stopping to prevent overwrite."
+            exit 1
+          fi
+
+          test ! -L assets
+
+          mkdir -p "$TARGET_DIRECTORY"
+
+          cp -a "$SOURCE/." "$TARGET_DIRECTORY/"
+
+          echo "LOCAL PDF LIBRARY INTEGRATION: PASS"
+
+      - name: Verify integrated library
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$TARGET_DIRECTORY"
+
+          sha256sum --strict --check SHA256SUMS.txt
+
+          test -f jspdf/4.2.1/jspdf.umd.min.js
+          test -f jspdf/4.2.1/LICENSE
+
+          FILE_COUNT="$(find . -type f | wc -l)"
+
+          test "$FILE_COUNT" -eq 8
+
+          echo "POST-INTEGRATION INTEGRITY: PASS"
+          echo "INTEGRATED FILES: 8"
+
+      - name: Validate repository change scope
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git add -- "$TARGET_DIRECTORY"
+
+          python3 <<'PY'
+          import subprocess
+
+          prefix = "assets/pdf-export/"
+
+          expected = {
+              prefix + "SHA256SUMS.txt",
+              prefix + "jspdf/4.2.1/LICENSE",
+              prefix + "jspdf/4.2.1/dependency-tree.json",
+              prefix + "jspdf/4.2.1/jspdf.umd.min.js",
+              prefix + "jspdf/4.2.1/package-lock.json",
+              prefix + "jspdf/4.2.1/package-metadata.json",
+              prefix + "jspdf/4.2.1/package.json",
+              prefix + "jspdf/4.2.1/security-audit.json"
+          }
+
+          raw = subprocess.check_output(
+              [
+                  "git", "diff", "--cached",
+                  "--name-status", "-z"
+              ]
+          ).decode()
+
+          entries = raw.rstrip("\0").split("\0")
+
+          assert len(entries) == 16
+
+          actual = set()
+
+          for index in range(0, len(entries), 2):
+              status = entries[index]
+              filename = entries[index + 1]
+
+              assert status == "A"
+              assert filename in expected
+
+              actual.add(filename)
+
+          assert actual == expected
+
+          unstaged = subprocess.check_output(
+              ["git", "diff", "--name-only"]
+          ).decode().strip()
+
+          assert not unstaged
+
+          print("CHANGE SCOPE VALIDATION: PASS")
+          print("FILES ADDED: 8")
+          print("EXISTING APPLICATION FILES MODIFIED: 0")
+          print("EXISTING FILES DELETED: 0")
+          PY
+
+      - name: Commit verified PDF library
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git commit \
+            -m "V7.21.6.13.3.2.2.1.3 - Secure PDF Library Integration"
+
+          git push origin HEAD:main
+
+          echo "SECURE LIBRARY COMMIT: PASS"
+          echo "REPOSITORY PUSH: PASS"
+
+      - name: Final integration summary
+        if: success()
+        shell: bash
+        run: |
+          echo "WORKNELY SECURE PDF LIBRARY INTEGRATION"
+          echo "RELEASE: V7.21.6.13.3.2.2.1.3"
+          echo "JSPDF: 4.2.1"
+          echo "DOMPURIFY LOCKFILE: 3.5.0"
+          echo "INTEGRATED FILES: 8"
+          echo "ARTIFACT INTEGRITY: PASS"
+          echo "SECURITY AUDIT METADATA: PASS"
+          echo "CHANGE SCOPE: PASS"
+          echo "LOCAL LIBRARY HOSTING: PASS"
+          echo "APPLICATION ENGINE MIGRATION: PENDING"
+          echo "RUNTIME VALIDATION: PENDING"
+
+          {
+            echo "## Worknely Secure PDF Library Integration"
+            echo "Release: V7.21.6.13.3.2.2.1.3"
+            echo ""
+            echo "- jsPDF: 4.2.1"
+            echo "- DOMPurify lockfile: 3.5.0"
+            echo "- License: MIT"
+            echo "- Verified files: 8"
+            echo "- Artifact integrity: PASS"
+            echo "- Local repository integration: PASS"
+            echo "- Existing application files modified: 0"
+            echo "- Production engine migration: PENDING"
+            echo "- Runtime validation: PENDING"
+          } >> "$GITHUB_STEP_SUMMARY"
