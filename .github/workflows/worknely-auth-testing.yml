@@ -1,0 +1,868 @@
+# WORKNELY MODULE 10.5.2
+# Automated Authentication Testing
+# Secure Supabase Authentication Validation
+# Cross-browser Session Testing
+# Privacy-safe QA Reporting
+
+name: Worknely Automated Authentication Testing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-auth-testing
+  cancel-in-progress: false
+
+jobs:
+  authentication-validation:
+    name: Worknely Authentication Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Verify secure QA configuration
+        env:
+          WORKNELY_QA_EMAIL: ${{ secrets.WORKNELY_QA_EMAIL }}
+          WORKNELY_QA_PASSWORD: ${{ secrets.WORKNELY_QA_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$WORKNELY_QA_EMAIL" ]]; then
+            echo "FAIL: QA email secret missing"
+            exit 1
+          fi
+
+          if [[ -z "$WORKNELY_QA_PASSWORD" ]]; then
+            echo "FAIL: QA password secret missing"
+            exit 1
+          fi
+
+          echo "PASS: Secure QA configuration"
+
+      - name: Initialize isolated test environment
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/worknely-auth-tests"
+          cd "$RUNNER_TEMP/worknely-auth-tests"
+
+          mkdir -p reports
+
+          npm init -y
+          npm install --save-exact playwright@1.64.1
+
+          npx playwright --version
+
+          echo "PASS: Playwright environment"
+
+      - name: Install Playwright browsers
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-auth-tests"
+
+          npx playwright install --with-deps chromium webkit
+
+          echo "PASS: Browser installation"
+
+      - name: Create secure authentication tests
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-auth-tests"
+
+          cat > auth-test.cjs <<'JS'
+          const {
+            chromium,
+            webkit,
+            devices
+          } = require('playwright');
+
+          const fs = require('node:fs/promises');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+
+          const APP_URL =
+            'https://adamdenise.github.io/resume-optimization-toolkit/';
+
+          const REPORTS = path.resolve('reports');
+
+          const EMAIL =
+            process.env.WORKNELY_QA_EMAIL;
+
+          const PASSWORD =
+            process.env.WORKNELY_QA_PASSWORD;
+
+          const profiles = [
+            {
+              name: 'desktop-chromium',
+              browser: chromium,
+              options: {
+                viewport: {
+                  width: 1440,
+                  height: 900
+                }
+              }
+            },
+            {
+              name: 'mobile-chromium',
+              browser: chromium,
+              options: {
+                ...devices['Pixel 7']
+              }
+            },
+            {
+              name: 'mobile-webkit',
+              browser: webkit,
+              options: {
+                ...devices['iPhone 13']
+              }
+            }
+          ];
+
+          const results = [];
+
+          function requireCondition(
+            condition,
+            code
+          ) {
+            if (!condition) {
+              throw new Error(code);
+            }
+          }
+
+          function pass(result, name) {
+            result.checks.push(name);
+
+            console.log(
+              'PASS: ' +
+              result.profile +
+              ' - ' + name
+            );
+          }
+
+          async function openApplication(page) {
+            const response = await page.goto(
+              APP_URL,
+              {
+                waitUntil: 'domcontentloaded',
+                timeout: 60000
+              }
+            );
+
+            requireCondition(
+              response?.ok(),
+              'APPLICATION_UNAVAILABLE'
+            );
+
+            await page.waitForFunction(
+              () =>
+                typeof window.worknelySupabase
+                  ?.auth?.getSession === 'function' &&
+                Boolean(
+                  document.getElementById(
+                    'wnSecurityActions'
+                  )
+                ),
+              null,
+              {
+                timeout: 30000
+              }
+            );
+          }
+
+          async function getSessionState(page) {
+            return page.evaluate(async () => {
+              const { data, error } =
+                await window.worknelySupabase
+                  .auth.getSession();
+
+              return {
+                authenticated:
+                  Boolean(data?.session),
+
+                error:
+                  Boolean(error)
+              };
+            });
+          }
+
+          async function verifyIdentity(page) {
+            return page.evaluate(
+              async expectedEmail => {
+                const { data, error } =
+                  await window.worknelySupabase
+                    .auth.getUser();
+
+                return Boolean(
+                  !error &&
+                  data?.user?.email &&
+                  data.user.email.toLowerCase() ===
+                    expectedEmail.toLowerCase()
+                );
+              },
+              EMAIL
+            );
+          }
+
+          async function waitForAuthState(
+            page,
+            authenticated
+          ) {
+            await page.waitForFunction(
+              expected => {
+                const login =
+                  document.getElementById(
+                    'authLogin'
+                  );
+
+                const logout =
+                  document.getElementById(
+                    'authLogout'
+                  );
+
+                const form =
+                  document.getElementById(
+                    'worknelyAuthForm'
+                  );
+
+                if (!login || !logout || !form) {
+                  return false;
+                }
+
+                const busy =
+                  form.getAttribute(
+                    'aria-busy'
+                  ) === 'true';
+
+                return !busy && (
+                  expected
+                    ? login.hidden &&
+                      !logout.hidden
+                    : !login.hidden &&
+                      logout.hidden
+                );
+              },
+              authenticated,
+              {
+                timeout: 30000
+              }
+            );
+          }
+
+          async function submitCredentials(
+            page,
+            password
+          ) {
+            await page.evaluate(
+              credentials => {
+                const email =
+                  document.getElementById(
+                    'authEmail'
+                  );
+
+                const password =
+                  document.getElementById(
+                    'authPassword'
+                  );
+
+                const form =
+                  document.getElementById(
+                    'worknelyAuthForm'
+                  );
+
+                const login =
+                  document.getElementById(
+                    'authLogin'
+                  );
+
+                if (
+                  !email ||
+                  !password ||
+                  !form ||
+                  !login ||
+                  login.disabled ||
+                  login.hidden
+                ) {
+                  throw new Error(
+                    'AUTH_FORM_UNAVAILABLE'
+                  );
+                }
+
+                email.value =
+                  credentials.email;
+
+                password.value =
+                  credentials.password;
+
+                for (const element of [
+                  email,
+                  password
+                ]) {
+                  element.dispatchEvent(
+                    new Event('input', {
+                      bubbles: true
+                    })
+                  );
+
+                  element.dispatchEvent(
+                    new Event('change', {
+                      bubbles: true
+                    })
+                  );
+                }
+
+                form.requestSubmit(login);
+              },
+              {
+                email: EMAIL,
+                password
+              }
+            );
+          }
+
+          async function waitForInvalidCredentials(
+            page
+          ) {
+            await page.waitForFunction(
+              () => {
+                const status =
+                  document.getElementById(
+                    'authStatus'
+                  );
+
+                const form =
+                  document.getElementById(
+                    'worknelyAuthForm'
+                  );
+
+                return Boolean(
+                  status?.dataset.wnAuthType ===
+                    'error' &&
+                  form?.getAttribute(
+                    'aria-busy'
+                  ) !== 'true'
+                );
+              },
+              null,
+              {
+                timeout: 30000
+              }
+            );
+          }
+
+          async function logout(page) {
+            await page.evaluate(() => {
+              const button =
+                document.getElementById(
+                  'authLogout'
+                );
+
+              if (
+                !button ||
+                button.disabled ||
+                button.hidden
+              ) {
+                throw new Error(
+                  'LOGOUT_UNAVAILABLE'
+                );
+              }
+
+              button.click();
+            });
+
+            await waitForAuthState(
+              page,
+              false
+            );
+          }
+
+          async function runProfile(profile) {
+            const result = {
+              profile: profile.name,
+              status: 'FAIL',
+              checks: [],
+              runtimeErrorCount: 0
+            };
+
+            let browser;
+            let context;
+            let isolatedContext;
+
+            let stage = 'BROWSER_INITIALIZATION';
+
+            try {
+              browser =
+                await profile.browser.launch({
+                  headless: true
+                });
+
+              context =
+                await browser.newContext({
+                  ...profile.options,
+                  locale: 'en-US',
+                  acceptDownloads: false
+                });
+
+              const page =
+                await context.newPage();
+
+              page.setDefaultTimeout(30000);
+
+              page.on('pageerror', () => {
+                result.runtimeErrorCount++;
+              });
+
+              stage = 'AUTH_INITIALIZATION';
+
+              await openApplication(page);
+
+              await waitForAuthState(
+                page,
+                false
+              );
+
+              pass(
+                result,
+                'Authentication initialization'
+              );
+
+              stage = 'ANONYMOUS_SESSION';
+
+              const anonymous =
+                await getSessionState(page);
+
+              requireCondition(
+                !anonymous.authenticated &&
+                !anonymous.error,
+                'ANONYMOUS_SESSION_INVALID'
+              );
+
+              pass(
+                result,
+                'Anonymous session'
+              );
+
+              stage = 'INVALID_CREDENTIALS';
+
+              const wrongPassword =
+                crypto.randomBytes(24)
+                  .toString('hex') + '!QA';
+
+              await submitCredentials(
+                page,
+                wrongPassword
+              );
+
+              await waitForInvalidCredentials(
+                page
+              );
+
+              const rejected =
+                await getSessionState(page);
+
+              requireCondition(
+                !rejected.authenticated &&
+                !rejected.error,
+                'INVALID_CREDENTIALS_ACCEPTED'
+              );
+
+              const rejectionStatus =
+                await page.evaluate(() => {
+                  const value =
+                    document.getElementById(
+                      'authStatus'
+                    )?.textContent || '';
+
+                  return [
+                    'Incorrect email or password.',
+                    'Adresa de e-mail sau parola este incorectă.',
+                    'Indirizzo e-mail o password non corretti.',
+                    'E-Mail-Adresse oder Passwort ist falsch.',
+                    'Adresse e-mail ou mot de passe incorrect.',
+                    'Correo electrónico o contraseña incorrectos.'
+                  ].includes(value.trim());
+                });
+
+              requireCondition(
+                rejectionStatus,
+                'UNEXPECTED_REJECTION_REASON'
+              );
+
+              pass(
+                result,
+                'Invalid credentials rejected'
+              );
+
+              stage = 'VALID_CREDENTIALS';
+
+              await submitCredentials(
+                page,
+                PASSWORD
+              );
+
+              await waitForAuthState(
+                page,
+                true
+              );
+
+              const authenticated =
+                await getSessionState(page);
+
+              requireCondition(
+                authenticated.authenticated &&
+                !authenticated.error,
+                'VALID_LOGIN_FAILED'
+              );
+
+              pass(
+                result,
+                'Valid credentials accepted'
+              );
+
+              stage = 'USER_IDENTITY';
+
+              requireCondition(
+                await verifyIdentity(page),
+                'USER_IDENTITY_MISMATCH'
+              );
+
+              const passwordCleared =
+                await page.evaluate(() =>
+                  document.getElementById(
+                    'authPassword'
+                  )?.value === ''
+                );
+
+              requireCondition(
+                passwordCleared,
+                'PASSWORD_FIELD_NOT_CLEARED'
+              );
+
+              pass(
+                result,
+                'Authenticated user identity'
+              );
+
+              stage = 'SESSION_PERSISTENCE';
+
+              await page.reload({
+                waitUntil: 'domcontentloaded',
+                timeout: 60000
+              });
+
+              await page.waitForFunction(
+                () =>
+                  Boolean(
+                    window.worknelySupabase
+                      ?.auth?.getSession
+                  ),
+                null,
+                {
+                  timeout: 30000
+                }
+              );
+
+              await waitForAuthState(
+                page,
+                true
+              );
+
+              const persisted =
+                await getSessionState(page);
+
+              requireCondition(
+                persisted.authenticated &&
+                !persisted.error &&
+                await verifyIdentity(page),
+                'SESSION_PERSISTENCE_FAILED'
+              );
+
+              pass(
+                result,
+                'Session persists after reload'
+              );
+
+              stage = 'BROWSER_ISOLATION';
+
+              isolatedContext =
+                await browser.newContext({
+                  ...profile.options,
+                  locale: 'en-US',
+                  acceptDownloads: false
+                });
+
+              const isolatedPage =
+                await isolatedContext.newPage();
+
+              await openApplication(
+                isolatedPage
+              );
+
+              await waitForAuthState(
+                isolatedPage,
+                false
+              );
+
+              const isolated =
+                await getSessionState(
+                  isolatedPage
+                );
+
+              requireCondition(
+                !isolated.authenticated &&
+                !isolated.error,
+                'SESSION_ISOLATION_FAILED'
+              );
+
+              pass(
+                result,
+                'Browser context isolation'
+              );
+
+              await isolatedContext.close();
+              isolatedContext = null;
+
+              stage = 'LOGOUT';
+
+              await logout(page);
+
+              const signedOut =
+                await getSessionState(page);
+
+              requireCondition(
+                !signedOut.authenticated &&
+                !signedOut.error,
+                'LOGOUT_SESSION_RETAINED'
+              );
+
+              pass(
+                result,
+                'Logout clears session'
+              );
+
+              stage = 'POST_LOGOUT_PERSISTENCE';
+
+              await page.reload({
+                waitUntil: 'domcontentloaded',
+                timeout: 60000
+              });
+
+              await page.waitForFunction(
+                () =>
+                  Boolean(
+                    window.worknelySupabase
+                      ?.auth?.getSession
+                  ),
+                null,
+                {
+                  timeout: 30000
+                }
+              );
+
+              await waitForAuthState(
+                page,
+                false
+              );
+
+              const afterLogout =
+                await getSessionState(page);
+
+              requireCondition(
+                !afterLogout.authenticated &&
+                !afterLogout.error,
+                'SESSION_RESTORED_AFTER_LOGOUT'
+              );
+
+              pass(
+                result,
+                'Logout persists after reload'
+              );
+
+              stage = 'RUNTIME_VALIDATION';
+
+              requireCondition(
+                result.runtimeErrorCount === 0,
+                'UNCAUGHT_RUNTIME_ERRORS'
+              );
+
+              requireCondition(
+                result.checks.length === 9,
+                'INCOMPLETE_TEST_COVERAGE'
+              );
+
+              result.status = 'PASS';
+
+            } catch {
+              // Never publish raw browser errors,
+              // credentials, URLs or session data.
+
+              result.failureStage = stage;
+
+              console.error(
+                'FAIL: ' +
+                profile.name +
+                ' - ' + stage
+              );
+
+            } finally {
+              if (isolatedContext) {
+                await isolatedContext.close()
+                  .catch(() => {});
+              }
+
+              if (context) {
+                await context.close()
+                  .catch(() => {});
+              }
+
+              if (browser) {
+                await browser.close()
+                  .catch(() => {});
+              }
+
+              results.push(result);
+            }
+          }
+
+          async function main() {
+            requireCondition(
+              Boolean(EMAIL && PASSWORD),
+              'QA_CONFIGURATION_MISSING'
+            );
+
+            await fs.mkdir(
+              REPORTS,
+              {
+                recursive: true
+              }
+            );
+
+            for (const profile of profiles) {
+              await runProfile(profile);
+            }
+
+            const passedProfiles =
+              results.filter(
+                result =>
+                  result.status === 'PASS'
+              ).length;
+
+            const passedChecks =
+              results.reduce(
+                (total, result) =>
+                  total + result.checks.length,
+                0
+              );
+
+            const report = {
+              module: '10.5.2',
+              expectedProfiles: 3,
+              expectedChecks: 27,
+              passedProfiles,
+              passedChecks,
+              failedProfiles:
+                3 - passedProfiles,
+              results
+            };
+
+            await fs.writeFile(
+              path.join(
+                REPORTS,
+                'auth-results.json'
+              ),
+              JSON.stringify(report, null, 2)
+            );
+
+            const summary = [
+              '## Worknely Authentication Testing',
+              '',
+              'Module 10.5.2',
+              '',
+              `Profiles: ${passedProfiles}/3`,
+              `Checks: ${passedChecks}/27`,
+              '',
+              '| Profile | Result | Checks |',
+              '|---|---|---:|',
+              ...results.map(result =>
+                `| ${result.profile} | ` +
+                `${result.status} | ` +
+                `${result.checks.length}/9 |`
+              ),
+              '',
+              'No credentials or session data included.'
+            ];
+
+            await fs.appendFile(
+              process.env.GITHUB_STEP_SUMMARY,
+              summary.join('\n')
+            );
+
+            console.log(
+              JSON.stringify(report, null, 2)
+            );
+
+            if (
+              passedProfiles !== 3 ||
+              passedChecks !== 27
+            ) {
+              process.exitCode = 1;
+            }
+          }
+
+          main().catch(() => {
+            console.error(
+              'FAIL: Authentication test engine'
+            );
+
+            process.exitCode = 1;
+          });
+          JS
+
+          node --check auth-test.cjs
+
+          echo "PASS: Authentication test syntax"
+
+      - name: Execute secure authentication tests
+        timeout-minutes: 8
+        env:
+          WORKNELY_QA_EMAIL: ${{ secrets.WORKNELY_QA_EMAIL }}
+          WORKNELY_QA_PASSWORD: ${{ secrets.WORKNELY_QA_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          unset DEBUG
+          unset PWDEBUG
+
+          cd "$RUNNER_TEMP/worknely-auth-tests"
+
+          node auth-test.cjs
+
+      - name: Upload sanitized authentication report
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-auth-validation
+          path: ${{ runner.temp }}/worknely-auth-tests/reports/auth-results.json
+          retention-days: 7
+          if-no-files-found: warn
