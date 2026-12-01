@@ -1,14 +1,18 @@
-
 /*
- * WORKNELY V7.5 — Premium Compatibility PDF Export
- * Original PDF engine preserved from V6.2.
- * Added success celebration event after PDF delivery.
- * No celebration on cancellation or errors.
+ * WORKNELY V7.21.6.13.3.2.2.1.5.8
+ * Premium Report Unicode Migration
+ * Local jsPDF 4.2.1
+ * Noto Sans Regular & Bold
+ * Unicode PDF Export
+ * Privacy-first local processing
  */
+
 (() => {
   'use strict';
 
-  const button = document.getElementById('printPdf');
+  const el = id => document.getElementById(id);
+  const button = el('printPdf');
+
   if (!button) return;
 
   const C = {
@@ -20,24 +24,15 @@
     border: [224, 218, 242]
   };
 
-  const encoder = new TextEncoder();
-  const el = id => document.getElementById(id);
+  const VERSION = '4.2.1';
 
-  const plain = value => String(value ?? '')
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^\x20-\x7e]/g, '-');
+  const base = new URL(
+    './assets/pdf-export/',
+    document.baseURI
+  );
 
-  const escaped = value => plain(value)
-    .replace(/\\/g, '\\\\')
-    .replace(/\(/g, '\\(')
-    .replace(/\)/g, '\\)');
-
-  const rgb = color =>
-    color.map(n => (n / 255).toFixed(3)).join(' ');
-
-  const number = value =>
-    Number.isFinite(Number(value)) ? Number(value) : 0;
+  const plain = value =>
+    String(value ?? '').normalize('NFC');
 
   const status = message => {
     if (el('exportMessage')) {
@@ -45,16 +40,151 @@
     }
   };
 
-  // WORKNELY V7.5 — SUCCESS EVENT
-  function celebratePdfSuccess() {
-    document.dispatchEvent(
-      new CustomEvent('worknely:success', {
-        detail: {
-          type: 'pdf'
+  let libraryPromise;
+  let fontPromise;
+  let busy = false;
+
+  // LOCAL PDF LIBRARY
+
+  function loadLibrary() {
+    if (window.jspdf?.jsPDF) {
+      return window.jspdf.jsPDF.version === VERSION
+        ? Promise.resolve(window.jspdf.jsPDF)
+        : Promise.reject(
+            new Error('Unexpected jsPDF version')
+          );
+    }
+
+    if (!libraryPromise) {
+      libraryPromise = new Promise(
+        (resolve, reject) => {
+          const script =
+            document.createElement('script');
+
+          const finish = ok => {
+            clearTimeout(timer);
+
+            script.onload = null;
+            script.onerror = null;
+
+            if (
+              ok &&
+              window.jspdf?.jsPDF?.version === VERSION
+            ) {
+              resolve(window.jspdf.jsPDF);
+            } else {
+              script.remove();
+
+              reject(
+                new Error('PDF library unavailable')
+              );
+            }
+          };
+
+          const timer = setTimeout(
+            () => finish(false),
+            15000
+          );
+
+          script.src = new URL(
+            'jspdf/4.2.1/jspdf.umd.min.js',
+            base
+          ).href;
+
+          script.referrerPolicy = 'no-referrer';
+
+          script.onload = () => finish(true);
+          script.onerror = () => finish(false);
+
+          document.head.appendChild(script);
         }
-      })
-    );
+      ).catch(error => {
+        libraryPromise = null;
+        throw error;
+      });
+    }
+
+    return libraryPromise;
   }
+
+  // LOCAL UNICODE FONT LOADING
+
+  async function fetchFont(name) {
+    const controller = new AbortController();
+
+    const timer = setTimeout(
+      () => controller.abort(),
+      15000
+    );
+
+    try {
+      const response = await fetch(
+        new URL(
+          'fonts/noto-sans/' + name,
+          base
+        ),
+        {
+          mode: 'same-origin',
+          credentials: 'omit',
+          redirect: 'error',
+          referrerPolicy: 'no-referrer',
+          signal: controller.signal
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error('Font unavailable');
+      }
+
+      const buffer = await response.arrayBuffer();
+
+      if (
+        buffer.byteLength < 1000 ||
+        buffer.byteLength > 10485760 ||
+        new DataView(buffer).getUint32(0) !==
+          0x00010000
+      ) {
+        throw new Error('Invalid font');
+      }
+
+      const bytes = new Uint8Array(buffer);
+
+      let binary = '';
+
+      for (
+        let i = 0;
+        i < bytes.length;
+        i += 8192
+      ) {
+        binary += String.fromCharCode(
+          ...bytes.subarray(i, i + 8192)
+        );
+      }
+
+      return btoa(binary);
+
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function loadFonts() {
+    if (!fontPromise) {
+      fontPromise = Promise.all(
+        [
+          'NotoSans-Regular.ttf',
+          'NotoSans-Bold.ttf'
+        ].map(fetchFont)
+      ).catch(error => {
+        fontPromise = null;
+        throw error;
+      });
+    }
+
+    return fontPromise;
+  }
+
+  // READ COMPATIBILITY ANALYSIS
 
   function readResult() {
     const results = el('results');
@@ -91,20 +221,15 @@
 
     const findings = [
       ...(el('structureFindings')?.children || [])
-    ].map(item => {
-      const content = item.textContent
+    ].map(item => ({
+      label: item.textContent
         .trim()
-        .replace(/^[✓○+\-]\s*/, '');
-
-      const label = content
+        .replace(/^[✓○+\-]\s*/, '')
         .split(/\s+[—-]\s+/)[0]
-        .trim();
+        .trim(),
 
-      return {
-        label,
-        found: item.classList.contains('found')
-      };
-    });
+      found: item.classList.contains('found')
+    }));
 
     const rec = [
       ...(el('recommendations')
@@ -129,153 +254,194 @@
     };
   }
 
-  function makePdf(data) {
-    const pages = [];
-    let commands = [];
-    let y = 730;
+  // PROFESSIONAL UNICODE PDF ENGINE
+
+  async function makePdf(data) {
+    const [JsPDF, fonts] = await Promise.all([
+      loadLibrary(),
+      loadFonts()
+    ]);
+
+    const pdf = new JsPDF({
+      orientation: 'portrait',
+      unit: 'pt',
+      format: 'a4',
+      compress: true,
+      putOnlyUsedFonts: true
+    });
+
+    // REGISTER NOTO SANS
+
+    ['Regular', 'Bold'].forEach(
+      (weight, i) => {
+        const name =
+          'NotoSans-' + weight + '.ttf';
+
+        pdf.addFileToVFS(
+          name,
+          fonts[i]
+        );
+
+        pdf.addFont(
+          name,
+          'WorknelySans',
+          i ? 'bold' : 'normal'
+        );
+      }
+    );
+
+    const registered =
+      pdf.getFontList().WorknelySans;
+
+    if (
+      !registered?.includes('normal') ||
+      !registered.includes('bold')
+    ) {
+      throw new Error(
+        'Font registration failed'
+      );
+    }
+
+    // DOCUMENT METADATA
+
+    pdf.setProperties({
+      title: 'Worknely Career Compatibility Report',
+      author: 'Worknely',
+      creator: 'Worknely',
+      subject: 'Career compatibility analysis'
+    });
+
+    const W =
+      pdf.internal.pageSize.getWidth();
+
+    const H =
+      pdf.internal.pageSize.getHeight();
 
     const left = 44;
-    const right = 551;
+    const right = W - 44;
 
-    const text = (
+    let y = 112;
+
+    // DRAWING UTILITIES
+
+    function text(
       x,
       baseline,
       value,
       size = 10,
       color = C.dark,
       bold = false
-    ) => {
-      commands.push(
-        `${rgb(color)} rg BT /${bold ? 'F2' : 'F1'} ` +
-        `${size} Tf 1 0 0 1 ${x} ${baseline} Tm ` +
-        `(${escaped(value)}) Tj ET`
+    ) {
+      pdf.setFont(
+        'WorknelySans',
+        bold ? 'bold' : 'normal'
       );
-    };
 
-    const rect = (
+      pdf.setFontSize(size);
+      pdf.setTextColor(...color);
+
+      pdf.text(
+        plain(value),
+        x,
+        baseline
+      );
+    }
+
+    function rect(
       x,
-      bottom,
+      top,
       width,
       height,
       color
-    ) => {
-      commands.push(
-        `${rgb(color)} rg ${x} ${bottom} ` +
-        `${width} ${height} re f`
-      );
-    };
+    ) {
+      pdf.setFillColor(...color);
 
-    const line = (
-      x1,
-      yy,
-      x2,
-      color = C.border
-    ) => {
-      commands.push(
-        `${rgb(color)} RG 0.8 w ` +
-        `${x1} ${yy} m ${x2} ${yy} l S`
+      pdf.rect(
+        x,
+        top,
+        width,
+        height,
+        'F'
       );
-    };
+    }
+
+    function line(x1, yy, x2) {
+      pdf.setDrawColor(...C.border);
+      pdf.setLineWidth(0.8);
+
+      pdf.line(
+        x1,
+        yy,
+        x2,
+        yy
+      );
+    }
+
+    // PREMIUM BRAND HEADER
 
     function header() {
-      rect(0, 812, 595, 30, C.purple);
-      rect(left, 769, 32, 32, C.purple);
+      rect(
+        0,
+        0,
+        W,
+        30,
+        C.purple
+      );
 
-      text(53, 778, 'W', 17, C.white, true);
-      text(88, 785, 'WORKNELY', 17, C.dark, true);
+      rect(
+        left,
+        41,
+        32,
+        32,
+        C.purple
+      );
+
+      text(
+        53,
+        64,
+        'W',
+        17,
+        C.white,
+        true
+      );
+
+      text(
+        88,
+        57,
+        'WORKNELY',
+        17,
+        C.dark,
+        true
+      );
+
       text(
         89,
-        770,
+        72,
         'PEOPLE TECHNOLOGY',
         8,
         C.muted
       );
 
-      line(left, 755, right);
+      line(left, 87, right);
     }
 
-    function footer(pageNo, total) {
-      line(left, 53, right);
-
-      text(
-        left,
-        35,
-        'WORKNELY  |  PEOPLE TECHNOLOGY',
-        8,
-        C.muted
-      );
-
-      text(
-        467,
-        35,
-        `PAGE ${pageNo} / ${total}`,
-        8,
-        C.muted
-      );
-    }
+    // AUTOMATIC PAGINATION
 
     function newPage() {
-      if (commands.length) {
-        pages.push(commands);
-      }
+      pdf.addPage();
 
-      commands = [];
-      y = 730;
+      y = 112;
+
       header();
     }
 
     function ensure(height) {
-      if (y - height < 78) {
+      if (y + height > H - 78) {
         newPage();
       }
     }
 
-    // Helvetica is proportional.
-    // Approximate character widths conservatively.
-    function wrap(value, maxChars = 82) {
-      const words = plain(value)
-        .split(/\s+/)
-        .filter(Boolean);
-
-      const output = [];
-      let current = '';
-
-      for (let word of words) {
-        while (word.length > maxChars) {
-          if (current) {
-            output.push(current);
-            current = '';
-          }
-
-          output.push(word.slice(0, maxChars));
-          word = word.slice(maxChars);
-        }
-
-        if (!word) continue;
-
-        const next = current
-          ? `${current} ${word}`
-          : word;
-
-        if (
-          next.length > maxChars &&
-          current
-        ) {
-          output.push(current);
-          current = word;
-        } else {
-          current = next;
-        }
-      }
-
-      if (current) {
-        output.push(current);
-      }
-
-      return output.length
-        ? output
-        : [''];
-    }
+    // UNICODE TEXT WRAPPING
 
     function paragraph(
       value,
@@ -283,9 +449,19 @@
       size = 10,
       color = C.dark
     ) {
-      const width = indent > left ? 78 : 84;
+      pdf.setFont(
+        'WorknelySans',
+        'normal'
+      );
 
-      for (const item of wrap(value, width)) {
+      pdf.setFontSize(size);
+
+      const lines = pdf.splitTextToSize(
+        plain(value),
+        right - indent
+      );
+
+      for (const item of lines) {
         ensure(17);
 
         text(
@@ -296,16 +472,16 @@
           color
         );
 
-        y -= 16;
+        y += 16;
       }
 
-      y -= 5;
+      y += 5;
     }
 
     function heading(value) {
       ensure(62);
 
-      y -= 17;
+      y += 17;
 
       text(
         left,
@@ -316,12 +492,16 @@
         true
       );
 
-      y -= 11;
+      y += 11;
+
       line(left, y, right);
-      y -= 19;
+
+      y += 19;
     }
 
-    newPage();
+    // REPORT HEADER
+
+    header();
 
     text(
       left,
@@ -332,7 +512,7 @@
       true
     );
 
-    y -= 21;
+    y += 21;
 
     text(
       left,
@@ -342,13 +522,15 @@
       C.muted
     );
 
-    y -= 30;
+    y += 30;
+
+    // SCORE DASHBOARD
 
     ensure(120);
 
     rect(
       left,
-      y - 96,
+      y - 8,
       right - left,
       104,
       C.light
@@ -356,7 +538,7 @@
 
     text(
       61,
-      y - 23,
+      y + 23,
       'RECOGNIZED SKILL COVERAGE',
       9,
       C.muted,
@@ -365,7 +547,7 @@
 
     text(
       61,
-      y - 72,
+      y + 72,
       `${data.score}%`,
       34,
       C.purple,
@@ -374,7 +556,7 @@
 
     text(
       315,
-      y - 23,
+      y + 23,
       'ESTIMATED READINESS',
       9,
       C.muted,
@@ -383,14 +565,14 @@
 
     text(
       315,
-      y - 69,
+      y + 69,
       `${data.ats}/100`,
       27,
       C.dark,
       true
     );
 
-    y -= 122;
+    y += 122;
 
     paragraph(
       'Estimated readiness is a heuristic, not an official ATS score or hiring prediction.',
@@ -406,6 +588,8 @@
       C.muted
     );
 
+    // MATCHED SKILLS
+
     heading('MATCHED SKILLS');
 
     for (
@@ -415,8 +599,13 @@
           : ['None identified']
       )
     ) {
-      paragraph(`+  ${skill}`, 55);
+      paragraph(
+        `+  ${skill}`,
+        55
+      );
     }
+
+    // MISSING SKILLS
 
     heading('SKILLS TO REVIEW');
 
@@ -427,8 +616,13 @@
           : ['No missing recognized skills']
       )
     ) {
-      paragraph(`-  ${skill}`, 55);
+      paragraph(
+        `-  ${skill}`,
+        55
+      );
     }
+
+    // CV STRUCTURE REVIEW
 
     heading('CV STRUCTURE REVIEW');
 
@@ -445,20 +639,30 @@
       );
     }
 
-    heading('PERSONALIZED RECOMMENDATIONS');
+    // PERSONALIZED RECOMMENDATIONS
 
-    data.rec.forEach((recommendation, i) => {
-      paragraph(
-        `${i + 1}. ${recommendation}`,
-        55
-      );
-    });
+    heading(
+      'PERSONALIZED RECOMMENDATIONS'
+    );
+
+    data.rec.forEach(
+      (recommendation, i) => {
+        paragraph(
+          `${i + 1}. ${recommendation}`,
+          55
+        );
+      }
+    );
+
+    // REPORT DISCLAIMER
 
     ensure(65);
 
-    y -= 8;
+    y += 8;
+
     line(left, y, right);
-    y -= 22;
+
+    y += 22;
 
     paragraph(
       'This report uses a limited skills dictionary. It cannot assess actual proficiency, suitability or recruitment outcomes. Verify every claim manually.',
@@ -467,101 +671,69 @@
       C.muted
     );
 
-    pages.push(commands);
+    // PROFESSIONAL PAGE FOOTERS
 
-    pages.forEach((page, i) => {
-      commands = page;
-      footer(i + 1, pages.length);
-    });
+    const total = pdf.getNumberOfPages();
 
-    const objects = [null];
+    for (
+      let i = 1;
+      i <= total;
+      i++
+    ) {
+      pdf.setPage(i);
 
-    const add = content => {
-      objects.push(content);
-      return objects.length - 1;
-    };
-
-    const catalog = add('');
-    const pagesRoot = add('');
-
-    const regular = add(
-      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
-    );
-
-    const bold = add(
-      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>'
-    );
-
-    const pageIds = [];
-
-    for (const page of pages) {
-      const stream = page.join('\n');
-
-      const contentId = add(
-        `<< /Length ${encoder.encode(stream).length} >>\n` +
-        `stream\n${stream}\nendstream`
+      line(
+        left,
+        H - 53,
+        right
       );
 
-      pageIds.push(
-        add(
-          `<< /Type /Page /Parent ${pagesRoot} 0 R ` +
-          `/MediaBox [0 0 595 842] ` +
-          `/Resources << /Font << ` +
-          `/F1 ${regular} 0 R ` +
-          `/F2 ${bold} 0 R >> >> ` +
-          `/Contents ${contentId} 0 R >>`
-        )
+      text(
+        left,
+        H - 35,
+        'WORKNELY  |  PEOPLE TECHNOLOGY',
+        8,
+        C.muted
+      );
+
+      text(
+        W - 128,
+        H - 35,
+        `PAGE ${i} / ${total}`,
+        8,
+        C.muted
       );
     }
 
-    objects[catalog] =
-      `<< /Type /Catalog /Pages ${pagesRoot} 0 R >>`;
+    // PDF OUTPUT VALIDATION
 
-    objects[pagesRoot] =
-      `<< /Type /Pages /Kids [` +
-      pageIds.map(id => `${id} 0 R`).join(' ') +
-      `] /Count ${pageIds.length} >>`;
+    const blob = pdf.output('blob');
 
-    let pdf = '%PDF-1.4\n';
-    const offsets = [0];
-
-    for (let i = 1; i < objects.length; i++) {
-      offsets[i] = encoder.encode(pdf).length;
-
-      pdf +=
-        `${i} 0 obj\n` +
-        `${objects[i]}\nendobj\n`;
+    if (
+      !blob ||
+      blob.size < 100 ||
+      await blob.slice(0, 5).text() !== '%PDF-'
+    ) {
+      throw new Error(
+        'Invalid PDF output'
+      );
     }
 
-    const xref = encoder.encode(pdf).length;
-
-    pdf +=
-      `xref\n0 ${objects.length}\n` +
-      `0000000000 65535 f \n`;
-
-    for (let i = 1; i < objects.length; i++) {
-      pdf +=
-        `${String(offsets[i]).padStart(10, '0')} ` +
-        `00000 n \n`;
-    }
-
-    pdf +=
-      `trailer\n` +
-      `<< /Size ${objects.length} ` +
-      `/Root ${catalog} 0 R >>\n` +
-      `startxref\n${xref}\n%%EOF`;
-
-    return new Blob(
-      [encoder.encode(pdf)],
-      { type: 'application/pdf' }
-    );
+    return blob;
   }
 
-  async function deliver(blob, filename) {
+  // IOS SHARE AND DOWNLOAD
+
+  async function deliver(
+    blob,
+    filename
+  ) {
     const file = new File(
       [blob],
       filename,
-      { type: 'application/pdf' }
+      {
+        type: 'application/pdf'
+      }
     );
 
     if (
@@ -576,20 +748,18 @@
         });
 
         return 'shared';
+
       } catch (error) {
         if (error.name === 'AbortError') {
           return 'cancelled';
         }
-
-        console.warn(
-          'Share failed; using download fallback.',
-          error
-        );
       }
     }
 
     const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
+
+    const anchor =
+      document.createElement('a');
 
     anchor.href = url;
     anchor.download = filename;
@@ -598,6 +768,7 @@
 
     try {
       anchor.click();
+
     } finally {
       anchor.remove();
 
@@ -610,10 +781,8 @@
     return 'downloaded';
   }
 
-  let busy = false;
+  // PREMIUM PDF EXPORT ROUTING
 
-  // Capture handler runs before the legacy
-  // click listener registered in script.js.
   button.addEventListener(
     'click',
     async event => {
@@ -628,47 +797,53 @@
         status(
           'Run a compatibility analysis before exporting the premium PDF.'
         );
+
         return;
       }
 
       busy = true;
       button.disabled = true;
 
+      status('Preparing premium PDF...');
+
       try {
-        const blob = makePdf(data);
+        const blob = await makePdf(data);
 
         const result = await deliver(
           blob,
           'worknely-premium-compatibility-report.pdf'
         );
 
-        if (result === 'shared') {
-          status(
-            'Premium PDF prepared. Save it from the iPhone share menu.'
-          );
-        } else if (result === 'downloaded') {
-          status(
-            'Premium PDF download started. Check your browser downloads.'
-          );
-        } else {
-          status(
-            'PDF sharing cancelled. You can try again.'
-          );
-        }
+        status(
+          result === 'shared'
+            ? 'Premium PDF prepared. Save it from the iPhone share menu.'
+            : result === 'downloaded'
+              ? 'Premium PDF download started. Check your browser downloads.'
+              : 'PDF sharing cancelled. You can try again.'
+        );
 
-        // WORKNELY V7.5
-        // Celebrate only successful delivery initiation.
+        // SUCCESS CELEBRATION EVENT
+
         if (
           result === 'shared' ||
           result === 'downloaded'
         ) {
-          celebratePdfSuccess();
+          document.dispatchEvent(
+            new CustomEvent(
+              'worknely:success',
+              {
+                detail: {
+                  type: 'pdf'
+                }
+              }
+            )
+          );
         }
 
       } catch (error) {
         console.error(
           'Worknely premium PDF error:',
-          error
+          error?.name || 'Error'
         );
 
         status(
@@ -682,4 +857,5 @@
     },
     true
   );
+
 })();
