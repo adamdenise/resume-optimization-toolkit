@@ -1,0 +1,7 @@
+dc388ec35ff463288cdde3588a36fd4ed12a45deff053243b37309acc9ef583b  ./jspdf/4.2.1/LICENSE
+7091cf398adcbe3da8da979f6c817e1867394cef384e3a07d57c225442d3a131  ./jspdf/4.2.1/dependency-tree.json
+e6551fcdc32f09d6853b2c5126d18d01d9447e0da618a41a11ebeee0f6c20d54  ./jspdf/4.2.1/jspdf.umd.min.js
+edeebffd12205bf67bc653b4481f6c68191a2046fdf5ed98d2e4dbc5b77805ac  ./jspdf/4.2.1/package-lock.json
+7e690f30629e88965f8049abb8c4a7037c8c2679870735f49682f81f4f2e575d  ./jspdf/4.2.1/package-metadata.json
+856536611c0103535ec8c995c31299fdcc8e67cf052e8a61abe8ab02eebfac4d  ./jspdf/4.2.1/package.json
+8101433421e5918c50fdeb95f01acab08ba874d9fbf3c0a65e60f95d20b26411  ./jspdf/4.2.1/security-audit.json
