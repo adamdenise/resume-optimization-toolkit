@@ -1,0 +1,24 @@
+{
+  "repository": "notofonts/noto-fonts",
+  "commit": "ffebf8c1ee449e544955a7e813c54f9b73848eac",
+  "files": {
+    "NotoSans-Regular.ttf": {
+      "source_path": "hinted/ttf/NotoSans/NotoSans-Regular.ttf",
+      "git_blob_sha": "d55220958aa51eeeb85048d746eabe43d2cd9f14",
+      "sha256": "b85c38ecea8a7cfb39c24e395a4007474fa5a4fc864f6ee33309eb4948d232d5",
+      "size_bytes": 569208
+    },
+    "NotoSans-Bold.ttf": {
+      "source_path": "hinted/ttf/NotoSans/NotoSans-Bold.ttf",
+      "git_blob_sha": "27131f8f479947ef1b6c1d0bc9ad5ab3d30bd831",
+      "sha256": "c976e4b1b99edc88775377fcc21692ca4bfa46b6d6ca6522bfda505b28ff9d6a",
+      "size_bytes": 575740
+    },
+    "OFL.txt": {
+      "source_path": "LICENSE",
+      "git_blob_sha": "c82d72e422e2d08c5ab439b6bac7c2177ea0c565",
+      "sha256": "0dab92d0544f7b233403f14b84a663bdbfa746982eda629e7f4f9ffe1b036feb",
+      "size_bytes": 4377
+    }
+  }
+}
