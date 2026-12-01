@@ -1,5 +1,6 @@
-# WORKNELY MODULE 10.5.3.2.2
+# WORKNELY MODULE 10.5.3.2.3
 # Automated Session Security Engine
+# Docker Runtime and Dependency Optimization
 
 name: Worknely Session Security
 
@@ -16,6 +17,14 @@ concurrency:
 jobs:
   session-security:
     runs-on: ubuntu-24.04
+
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      options: --ipc=host
+
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
 
     steps:
@@ -48,19 +57,26 @@ jobs:
           npm init -y
           npm install --save-exact playwright@1.64.1
 
-      - name: Install browser system dependencies
-        timeout-minutes: 8
+      - name: Verify preinstalled Playwright browsers
+        timeout-minutes: 3
         run: |
+          set -euo pipefail
           cd "$RUNNER_TEMP/worknely-session"
-          npx playwright install-deps chromium webkit
 
-      - name: Download Playwright browsers
-        timeout-minutes: 5
-        env:
-          PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT: '60000'
-        run: |
-          cd "$RUNNER_TEMP/worknely-session"
-          npx playwright install chromium webkit
+          node <<'JS'
+          const { chromium, webkit } = require('playwright');
+
+          (async () => {
+            for (const engine of [chromium, webkit]) {
+              const browser = await engine.launch({ headless: true });
+              await browser.close();
+              console.log('PASS: ' + engine.name());
+            }
+          })().catch(() => {
+            console.error('FAIL: Browser runtime verification');
+            process.exitCode = 1;
+          });
+          JS
 
       - name: Create session security tests
         run: |
@@ -442,7 +458,7 @@ jobs:
             ).length;
 
             const report = {
-              module: '10.5.3.2.2',
+              module: '10.5.3.2.3',
               timestamp: new Date().toISOString(),
               expectedChecks,
               executedChecks: results.length,
@@ -466,7 +482,7 @@ jobs:
                 [
                   '## Worknely Session Security',
                   '',
-                  'Module 10.5.3.2.2',
+                  'Module 10.5.3.2.3',
                   '',
                   `Expected: ${expectedChecks}`,
                   `Executed: ${results.length}`,
