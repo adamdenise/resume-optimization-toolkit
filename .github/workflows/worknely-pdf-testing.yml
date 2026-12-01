@@ -1,0 +1,699 @@
+# WORKNELY MODULE 10.4
+# Automated PDF and Unicode Testing
+# Cross-browser PDF Validation
+# Professional Resume Regression Testing
+
+name: Worknely Automated PDF Testing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-pdf-testing
+  cancel-in-progress: true
+
+jobs:
+  pdf-validation:
+    name: Worknely PDF Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout Worknely
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Initialize isolated PDF test environment
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/worknely-pdf-tests"
+          cd "$RUNNER_TEMP/worknely-pdf-tests"
+
+          mkdir -p reports
+
+          npm init -y
+          npm install --save-exact playwright@1.64.1
+
+          npx playwright --version
+
+          echo "PASS: Playwright environment"
+
+      - name: Install browsers and PDF inspection tools
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-pdf-tests"
+
+          npx playwright install --with-deps chromium webkit
+
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
+
+          pdftotext -v
+          pdfinfo -v
+          pdffonts -v
+
+          echo "PASS: PDF inspection tools"
+
+      - name: Create automated PDF tests
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-pdf-tests"
+
+          cat > pdf-test.cjs <<'JS'
+          const {
+            chromium,
+            webkit,
+            devices
+          } = require('playwright');
+
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs/promises');
+          const path = require('node:path');
+          const { execFileSync } =
+            require('node:child_process');
+
+          const APP_URL =
+            'https://adamdenise.github.io/resume-optimization-toolkit/';
+
+          const REPORTS = path.resolve('reports');
+
+          const templates = [
+            'ats',
+            'classic',
+            'executive',
+            'modern',
+            'creative'
+          ];
+
+          const formats = [
+            'a4',
+            'letter'
+          ];
+
+          const profiles = [
+            {
+              name: 'desktop-chromium',
+              browser: chromium,
+              options: {
+                viewport: {
+                  width: 1440,
+                  height: 900
+                }
+              }
+            },
+            {
+              name: 'mobile-chromium',
+              browser: chromium,
+              options: {
+                ...devices['Pixel 7']
+              }
+            },
+            {
+              name: 'mobile-webkit',
+              browser: webkit,
+              options: {
+                ...devices['iPhone 13']
+              }
+            }
+          ];
+
+          const fixture = {
+            fullName:
+              'Ștefănescu Mădălina Müller François García',
+
+            title:
+              'Digital Marketing Specialist',
+
+            contact:
+              'test@example.com',
+
+            education:
+              'Université de Paris',
+
+            summary:
+              'Comunicare, organizare, analiză și coordonare. ' +
+              'Expérience professionnelle. ' +
+              'Projektmanagement und Kundenbetreuung. ' +
+              'Gestión de campañas y comunicación.',
+
+            experience:
+              'Digital Marketing Specialist, 2020–2026. ' +
+              'SEO, stratégie numérique, Analyse und Planung.',
+
+            skills:
+              'SEO, Google Analytics, Excel, Python'
+          };
+
+          const requiredUnicode = [
+            'Ștefănescu',
+            'Mădălina',
+            'Müller',
+            'François',
+            'García'
+          ];
+
+          const results = [];
+
+          function command(name, args) {
+            return execFileSync(name, args, {
+              encoding: 'utf8',
+              timeout: 30000,
+              maxBuffer: 8 * 1024 * 1024,
+              env: {
+                ...process.env,
+                LC_ALL: 'C.UTF-8'
+              }
+            });
+          }
+
+          function normalizeText(value) {
+            return String(value)
+              .normalize('NFC')
+              .replace(/\s+/g, ' ')
+              .trim();
+          }
+
+          async function fillResume(page, content) {
+            await page.evaluate(data => {
+              const fields = {
+                bName: data.fullName,
+                bTitle: data.title,
+                bContact: data.contact,
+                bEducation: data.education,
+                bSummary: data.summary,
+                bExperience: data.experience,
+                bSkills: data.skills
+              };
+
+              for (const [id, value] of
+                Object.entries(fields)) {
+
+                const element =
+                  document.getElementById(id);
+
+                if (!element) {
+                  throw new Error(
+                    'Missing resume field: ' + id
+                  );
+                }
+
+                element.value = value;
+
+                element.dispatchEvent(
+                  new Event('input', {
+                    bubbles: true
+                  })
+                );
+
+                element.dispatchEvent(
+                  new Event('change', {
+                    bubbles: true
+                  })
+                );
+              }
+            }, content);
+          }
+
+          async function exportPDF(
+            page,
+            template,
+            format,
+            filename
+          ) {
+            const output = await page.evaluate(
+              async options => {
+                const engine =
+                  window.WorknelyPDFExport;
+
+                if (
+                  typeof engine?.exportResume
+                    !== 'function'
+                ) {
+                  throw new Error(
+                    'Professional PDF API unavailable'
+                  );
+                }
+
+                const result =
+                  await engine.exportResume({
+                    returnFile: true,
+                    templateId: options.template,
+                    paperFormat: options.format,
+                    documentLanguage: 'en',
+                    filename: options.filename
+                  });
+
+                if (!result?.ok || !result.blob) {
+                  throw new Error(
+                    result?.reason ||
+                    'PDF export failed'
+                  );
+                }
+
+                const bytes = new Uint8Array(
+                  await result.blob.arrayBuffer()
+                );
+
+                return {
+                  filename: result.filename,
+                  paperFormat: result.paperFormat,
+                  mimeType: result.blob.type,
+                  bytes: Array.from(bytes)
+                };
+              },
+              {
+                template,
+                format,
+                filename
+              }
+            );
+
+            assert.equal(
+              output.paperFormat,
+              format,
+              'Unexpected PDF format'
+            );
+
+            assert.equal(
+              output.mimeType,
+              'application/pdf'
+            );
+
+            const buffer = Buffer.from(
+              output.bytes
+            );
+
+            assert.ok(
+              buffer.length > 1000,
+              'PDF is unexpectedly small'
+            );
+
+            assert.equal(
+              buffer.subarray(0, 5)
+                .toString('ascii'),
+              '%PDF-'
+            );
+
+            const file = path.join(
+              REPORTS,
+              filename + '.pdf'
+            );
+
+            await fs.writeFile(file, buffer);
+
+            return {
+              file,
+              size: buffer.length
+            };
+          }
+
+          function inspectPDF(
+            file,
+            format,
+            multipage
+          ) {
+            const rawText = command(
+              'pdftotext',
+              ['-enc', 'UTF-8', file, '-']
+            );
+
+            const text = normalizeText(rawText);
+
+            for (const word of requiredUnicode) {
+              assert.ok(
+                text.includes(word),
+                'Missing Unicode text: ' + word
+              );
+            }
+
+            const info = command(
+              'pdfinfo',
+              [file]
+            );
+
+            const fonts = command(
+              'pdffonts',
+              [file]
+            );
+
+            const pagesMatch = info.match(
+              /^Pages:\s+(\d+)/m
+            );
+
+            assert.ok(
+              pagesMatch,
+              'PDF page count unavailable'
+            );
+
+            const pages = Number(
+              pagesMatch[1]
+            );
+
+            assert.ok(pages >= 1);
+
+            if (multipage) {
+              assert.ok(
+                pages >= 2,
+                'Expected multiple PDF pages'
+              );
+
+              assert.ok(
+                text.includes(
+                  'WORKNELY-END-OF-DOCUMENT'
+                ),
+                'End-of-document marker missing'
+              );
+            }
+
+            const dimensions = info.match(
+              /^Page size:\s+([\d.]+)\s+x\s+([\d.]+)\s+pts/m
+            );
+
+            assert.ok(
+              dimensions,
+              'PDF page dimensions unavailable'
+            );
+
+            const width = Number(dimensions[1]);
+            const height = Number(dimensions[2]);
+
+            const expected =
+              format === 'letter'
+                ? [612, 792]
+                : [595.28, 841.89];
+
+            assert.ok(
+              Math.abs(width - expected[0]) < 2,
+              'Incorrect PDF page width'
+            );
+
+            assert.ok(
+              Math.abs(height - expected[1]) < 2,
+              'Incorrect PDF page height'
+            );
+
+            const fontRows = fonts
+              .split('\n')
+              .slice(2)
+              .filter(line => line.trim());
+
+            const embeddedUnicodeFonts =
+              fontRows.filter(line =>
+                /\byes\s+(?:yes|no)\s+yes\s+\d+\s+\d+\s*$/
+                  .test(line)
+              );
+
+            assert.ok(
+              embeddedUnicodeFonts.length > 0,
+              'No embedded Unicode font detected'
+            );
+
+            return {
+              pages,
+              width,
+              height,
+              unicode: true,
+              embeddedUnicodeFonts:
+                embeddedUnicodeFonts.length,
+              textLength: text.length
+            };
+          }
+
+          async function runCase(
+            page,
+            profile,
+            template,
+            format,
+            multipage = false
+          ) {
+            const id = [
+              profile.name,
+              template,
+              format,
+              multipage ? 'multipage' : 'standard'
+            ].join('-');
+
+            const result = {
+              id,
+              profile: profile.name,
+              template,
+              format,
+              multipage,
+              status: 'FAIL'
+            };
+
+            try {
+              const content = {
+                ...fixture
+              };
+
+              if (multipage) {
+                content.experience =
+                  Array.from(
+                    { length: 60 },
+                    (_, i) =>
+                      `Project ${i + 1}: ` +
+                      'Professional experience in ' +
+                      'digital marketing, SEO, ' +
+                      'analiză și coordonare.'
+                  ).join('\n') +
+                  '\nWORKNELY-END-OF-DOCUMENT';
+              }
+
+              await fillResume(page, content);
+
+              const exported = await exportPDF(
+                page,
+                template,
+                format,
+                id
+              );
+
+              result.bytes = exported.size;
+
+              Object.assign(
+                result,
+                inspectPDF(
+                  exported.file,
+                  format,
+                  multipage
+                )
+              );
+
+              result.status = 'PASS';
+
+              console.log(
+                `PASS: ${id} | ` +
+                `${result.pages} pages | ` +
+                `${result.bytes} bytes`
+              );
+
+            } catch (error) {
+              result.failure = error.message;
+
+              console.error(
+                `FAIL: ${id}: ${error.message}`
+              );
+            }
+
+            results.push(result);
+          }
+
+          async function runProfile(profile) {
+            let browser;
+
+            const errors = [];
+
+            try {
+              browser =
+                await profile.browser.launch({
+                  headless: true
+                });
+
+              const context =
+                await browser.newContext({
+                  ...profile.options,
+                  acceptDownloads: true
+                });
+
+              const page =
+                await context.newPage();
+
+              page.setDefaultTimeout(30000);
+
+              page.on('pageerror', error => {
+                errors.push(error.message);
+              });
+
+              const response =
+                await page.goto(APP_URL, {
+                  waitUntil: 'domcontentloaded',
+                  timeout: 60000
+                });
+
+              assert.ok(
+                response?.ok(),
+                'Worknely unavailable'
+              );
+
+              await page.waitForFunction(
+                () =>
+                  typeof window.WorknelyPDFExport
+                    ?.exportResume === 'function',
+                null,
+                { timeout: 30000 }
+              );
+
+              for (const template of templates) {
+                for (const format of formats) {
+                  await runCase(
+                    page,
+                    profile,
+                    template,
+                    format
+                  );
+                }
+              }
+
+              await runCase(
+                page,
+                profile,
+                'ats',
+                'a4',
+                true
+              );
+
+              if (errors.length) {
+                results.push({
+                  id: profile.name + '-runtime',
+                  profile: profile.name,
+                  status: 'FAIL',
+                  failure: errors.join('; ')
+                });
+              }
+
+            } catch (error) {
+              results.push({
+                id: profile.name + '-setup',
+                profile: profile.name,
+                status: 'FAIL',
+                failure: error.message
+              });
+
+            } finally {
+              if (browser) {
+                await browser.close();
+              }
+            }
+          }
+
+          async function main() {
+            await fs.mkdir(REPORTS, {
+              recursive: true
+            });
+
+            for (const profile of profiles) {
+              await runProfile(profile);
+            }
+
+            const passed = results.filter(
+              result => result.status === 'PASS'
+            ).length;
+
+            const failed = results.filter(
+              result => result.status === 'FAIL'
+            ).length;
+
+            const report = {
+              module: '10.4',
+              expected: 33,
+              passed,
+              failed,
+              results
+            };
+
+            await fs.writeFile(
+              path.join(
+                REPORTS,
+                'pdf-results.json'
+              ),
+              JSON.stringify(report, null, 2)
+            );
+
+            const summary = [
+              '## Worknely Automated PDF Testing',
+              '',
+              'Module 10.4',
+              '',
+              `Expected: 33`,
+              `Passed: ${passed}`,
+              `Failed: ${failed}`,
+              '',
+              '| Test | Result | Pages |',
+              '|---|---|---:|',
+              ...results.map(result =>
+                `| ${result.id} | ` +
+                `${result.status} | ` +
+                `${result.pages || '-'} |`
+              ),
+              ''
+            ];
+
+            await fs.appendFile(
+              process.env.GITHUB_STEP_SUMMARY,
+              summary.join('\n')
+            );
+
+            console.log(
+              JSON.stringify(report, null, 2)
+            );
+
+            if (failed > 0 || passed !== 33) {
+              process.exitCode = 1;
+            }
+          }
+
+          main().catch(error => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          JS
+
+          node --check pdf-test.cjs
+
+          echo "PASS: PDF test syntax"
+
+      - name: Execute automated PDF validation
+        run: |
+          set -euo pipefail
+
+          cd "$RUNNER_TEMP/worknely-pdf-tests"
+
+          node pdf-test.cjs
+
+      - name: Upload PDF validation artifacts
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-pdf-validation
+          path: |
+            ${{ runner.temp }}/worknely-pdf-tests/reports/
+          retention-days: 7
+          if-no-files-found: warn
