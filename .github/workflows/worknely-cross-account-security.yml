@@ -1,4 +1,4 @@
-# WORKNELY MODULE 10.5.3.3.3.4
+# WORKNELY MODULE 10.5.3.3.3.5
 # Dual-Account Runtime Security Engine
 
 name: Worknely Cross-Account Security
@@ -46,11 +46,26 @@ jobs:
           QA_B_PASSWORD: ${{ secrets.WORKNELY_QA_SECONDARY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "$QA_A_EMAIL"
-          test -n "$QA_A_PASSWORD"
-          test -n "$QA_B_EMAIL"
-          test -n "$QA_B_PASSWORD"
-          test "$QA_A_EMAIL" != "$QA_B_EMAIL"
+          failed=0
+          for key in QA_A_EMAIL QA_A_PASSWORD QA_B_EMAIL QA_B_PASSWORD; do
+            if [[ -z "${!key}" ]]; then
+              echo "FAIL: $key is missing"
+              failed=1
+            else
+              echo "PASS: $key is configured"
+            fi
+          done
+          if [[ -n "$QA_A_EMAIL" && -n "$QA_B_EMAIL" ]]; then
+            if [[ "${QA_A_EMAIL,,}" == "${QA_B_EMAIL,,}" ]]; then
+              echo "FAIL: Both QA accounts use the same email"
+              failed=1
+            else
+              echo "PASS: QA email addresses are distinct"
+            fi
+          fi
+          if [[ "$failed" -ne 0 ]]; then
+            exit 1
+          fi
           echo "PASS: Dual-account configuration"
 
       - name: Initialize isolated test environment
@@ -603,7 +618,7 @@ jobs:
             const expected = 168;
 
             const report = {
-              module: '10.5.3.3.3.4',
+              module: '10.5.3.3.3.5',
               timestamp: new Date().toISOString(),
               expected,
               passed,
