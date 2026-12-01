@@ -1,0 +1,634 @@
+# ============================================================
+# WORKNELY MODULE 10.6.2.4
+# MCP Protocol Testing Engine
+# ============================================================
+
+name: Worknely MCP Protocol Testing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-mcp-protocol
+  cancel-in-progress: false
+
+jobs:
+  mcp-protocol-testing:
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+
+      - name: Checkout Worknely
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Initialize MCP testing environment
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/worknely-mcp-protocol"
+
+          node --version
+
+      - name: Create MCP protocol tests
+        run: |
+          cd "$RUNNER_TEMP/worknely-mcp-protocol"
+
+          cat > protocol-tests.cjs <<'EOF'
+          const fs = require('node:fs');
+
+          const ENDPOINT =
+            'https://xuyronnwsokfadnekeir.supabase.co/functions/v1/worknely-mcp';
+
+          const EXPECTED_VERSION = '0.1.1';
+
+          const REQUESTED_PROTOCOL = '2025-11-25';
+
+          const SUPPORTED_PROTOCOLS = [
+            '2025-11-25',
+            '2025-06-18',
+            '2025-03-26'
+          ];
+
+          const results = [];
+
+          let protocolVersion = REQUESTED_PROTOCOL;
+          let nextId = 1;
+
+          // ==================================================
+          // ASSERTION ENGINE
+          // ==================================================
+
+          function check(name, condition) {
+
+            const passed = Boolean(condition);
+
+            results.push({
+              name,
+              status: passed ? 'PASS' : 'FAIL'
+            });
+
+            console.log(
+              `${passed ? 'PASS' : 'FAIL'}: ${name}`
+            );
+
+            return passed;
+          }
+
+          // ==================================================
+          // HTTP CLIENT
+          // ==================================================
+
+          async function request(options = {}) {
+
+            const headers = {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json, text/event-stream',
+              'MCP-Protocol-Version': protocolVersion,
+              ...(options.headers || {})
+            };
+
+            const response = await fetch(
+              ENDPOINT,
+              {
+                method: options.method || 'POST',
+                headers,
+                body: options.body,
+                redirect: 'error',
+                signal: AbortSignal.timeout(20000)
+              }
+            );
+
+            const text = await response.text();
+
+            let json = null;
+
+            if (text) {
+              try {
+                json = JSON.parse(text);
+              } catch {
+                json = null;
+              }
+            }
+
+            return {
+              status: response.status,
+              headers: response.headers,
+              json
+            };
+          }
+
+          // ==================================================
+          // JSON-RPC CLIENT
+          // ==================================================
+
+          async function rpc(method, params = {}) {
+
+            const id = nextId++;
+
+            const response = await request({
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id,
+                method,
+                params
+              })
+            });
+
+            return {
+              ...response,
+              id
+            };
+          }
+
+          // ==================================================
+          // 01. INITIALIZATION
+          // ==================================================
+
+          async function testInitialization() {
+
+            const response = await rpc(
+              'initialize',
+              {
+                protocolVersion: REQUESTED_PROTOCOL,
+                capabilities: {},
+                clientInfo: {
+                  name: 'worknely-protocol-qa',
+                  version: '1.0.0'
+                }
+              }
+            );
+
+            const result = response.json?.result;
+
+            check(
+              'Initialize HTTP 200',
+              response.status === 200
+            );
+
+            check(
+              'JSON-RPC response envelope',
+              response.json?.jsonrpc === '2.0'
+            );
+
+            check(
+              'Initialize response ID matches',
+              response.json?.id === response.id
+            );
+
+            const validProtocol = check(
+              'Supported MCP protocol negotiated',
+              SUPPORTED_PROTOCOLS.includes(
+                result?.protocolVersion
+              )
+            );
+
+            if (validProtocol) {
+              protocolVersion = result.protocolVersion;
+            }
+
+            check(
+              'Worknely server identity',
+              result?.serverInfo?.name === 'worknely-mcp'
+            );
+
+            check(
+              'Worknely server version',
+              result?.serverInfo?.version === EXPECTED_VERSION
+            );
+
+            check(
+              'Tools capability advertised',
+              result?.capabilities?.tools !== undefined
+            );
+
+            check(
+              'Stateless transport without session ID',
+              !response.headers.has('mcp-session-id')
+            );
+
+            console.log(
+              `Negotiated protocol: ${protocolVersion}`
+            );
+          }
+
+          // ==================================================
+          // 02. INITIALIZED NOTIFICATION
+          // ==================================================
+
+          async function testNotification() {
+
+            const response = await request({
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                method: 'notifications/initialized'
+              })
+            });
+
+            check(
+              'Initialized notification accepted',
+              response.status === 202
+            );
+          }
+
+          // ==================================================
+          // 03. PING
+          // ==================================================
+
+          async function testPing() {
+
+            const response = await rpc('ping');
+
+            check(
+              'Ping HTTP 200',
+              response.status === 200
+            );
+
+            check(
+              'Ping valid JSON-RPC result',
+              response.json?.id === response.id &&
+              response.json?.result !== undefined &&
+              !response.json?.error
+            );
+          }
+
+          // ==================================================
+          // 04. TOOL DISCOVERY
+          // ==================================================
+
+          async function testToolsList() {
+
+            const response = await rpc('tools/list');
+
+            const tools = response.json?.result?.tools;
+
+            const tool = Array.isArray(tools)
+              ? tools.find(
+                  item =>
+                    item.name === 'worknely_get_capabilities'
+                )
+              : null;
+
+            check(
+              'Tools list HTTP 200',
+              response.status === 200
+            );
+
+            check(
+              'Exactly one foundation tool exposed',
+              Array.isArray(tools) &&
+              tools.length === 1
+            );
+
+            check(
+              'Capabilities tool discovered',
+              Boolean(tool)
+            );
+
+            check(
+              'Tool input schema available',
+              tool?.inputSchema?.type === 'object'
+            );
+
+            check(
+              'Read-only annotation',
+              tool?.annotations?.readOnlyHint === true
+            );
+
+            check(
+              'Non-destructive annotation',
+              tool?.annotations?.destructiveHint === false
+            );
+          }
+
+          // ==================================================
+          // 05. TOOL EXECUTION
+          // ==================================================
+
+          async function testToolCall() {
+
+            const response = await rpc(
+              'tools/call',
+              {
+                name: 'worknely_get_capabilities',
+                arguments: {}
+              }
+            );
+
+            const result = response.json?.result;
+
+            let capabilities = null;
+
+            try {
+              capabilities = JSON.parse(
+                result?.content?.[0]?.text || ''
+              );
+            } catch {
+              capabilities = null;
+            }
+
+            check(
+              'Tool call HTTP 200',
+              response.status === 200
+            );
+
+            check(
+              'Tool execution successful',
+              Boolean(result) &&
+              !result.isError &&
+              !response.json?.error
+            );
+
+            check(
+              'Valid capabilities JSON payload',
+              Boolean(capabilities)
+            );
+
+            check(
+              'Worknely product identity',
+              capabilities?.product === 'Worknely'
+            );
+
+            check(
+              'Capabilities version matches',
+              capabilities?.version === EXPECTED_VERSION
+            );
+
+            check(
+              'No account access advertised',
+              capabilities?.security?.accountAccess === false
+            );
+
+            check(
+              'No database access advertised',
+              capabilities?.security?.databaseAccess === false
+            );
+
+            check(
+              'No personal data access advertised',
+              capabilities?.security?.personalDataAccess === false
+            );
+
+            check(
+              'No persistent storage advertised',
+              capabilities?.security?.persistentStorage === false
+            );
+
+            check(
+              'Unimplemented career tools not advertised as active',
+              capabilities?.careerAnalysisAvailableViaMcp === false &&
+              capabilities?.availableTools?.length === 1 &&
+              capabilities.availableTools[0] ===
+                'worknely_get_capabilities'
+            );
+          }
+
+          // ==================================================
+          // 06. INVALID MCP OPERATIONS
+          // ==================================================
+
+          async function testInvalidOperations() {
+
+            const unknownMethod = await rpc(
+              'worknely/invalid-method'
+            );
+
+            check(
+              'Unknown MCP method rejected',
+              unknownMethod.json?.error?.code === -32601
+            );
+
+            const unknownTool = await rpc(
+              'tools/call',
+              {
+                name: 'worknely_nonexistent_tool',
+                arguments: {}
+              }
+            );
+
+            check(
+              'Unknown tool rejected',
+              Boolean(unknownTool.json?.error) ||
+              unknownTool.json?.result?.isError === true
+            );
+
+            const malformed = await request({
+              body: '{"jsonrpc":'
+            });
+
+            check(
+              'Malformed JSON rejected',
+              malformed.status === 400 &&
+              malformed.json?.error?.code === -32700
+            );
+          }
+
+          // ==================================================
+          // 07. HTTP SECURITY BOUNDARIES
+          // ==================================================
+
+          async function testHttpBoundaries() {
+
+            const forbiddenOrigin = await request({
+              headers: {
+                Origin: 'https://example.invalid'
+              },
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: nextId++,
+                method: 'ping'
+              })
+            });
+
+            check(
+              'Untrusted origin rejected',
+              forbiddenOrigin.status === 403
+            );
+
+            const get = await request({
+              method: 'GET'
+            });
+
+            check(
+              'GET method rejected',
+              get.status === 405
+            );
+
+            const wrongType = await request({
+              headers: {
+                'Content-Type': 'text/plain'
+              },
+              body: 'invalid'
+            });
+
+            check(
+              'Unsupported content type rejected',
+              wrongType.status === 415
+            );
+
+            const oversized = await request({
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: nextId++,
+                method: 'ping',
+                params: {
+                  padding: 'x'.repeat(17000)
+                }
+              })
+            });
+
+            check(
+              'Oversized request rejected',
+              oversized.status === 413
+            );
+
+            const trustedOrigin = await request({
+              headers: {
+                Origin: 'https://chatgpt.com'
+              },
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: nextId++,
+                method: 'ping'
+              })
+            });
+
+            check(
+              'Trusted ChatGPT origin accepted',
+              trustedOrigin.status === 200 &&
+              trustedOrigin.json?.result !== undefined
+            );
+          }
+
+          // ==================================================
+          // 08. TEST ORCHESTRATOR
+          // ==================================================
+
+          async function main() {
+
+            const suites = [
+              ['Initialization', testInitialization],
+              ['Notification', testNotification],
+              ['Ping', testPing],
+              ['Tool discovery', testToolsList],
+              ['Tool execution', testToolCall],
+              ['Invalid operations', testInvalidOperations],
+              ['HTTP boundaries', testHttpBoundaries]
+            ];
+
+            for (const [name, suite] of suites) {
+
+              console.log(`\nSUITE: ${name}`);
+
+              try {
+                await suite();
+              } catch (error) {
+
+                check(`${name} execution`, false);
+
+                console.error(
+                  `DIAGNOSTIC: ${name} | ${
+                    error?.name || 'UnknownError'
+                  }`
+                );
+              }
+            }
+
+            const expected = 35;
+
+            const passed = results.filter(
+              item => item.status === 'PASS'
+            ).length;
+
+            const failed = results.filter(
+              item => item.status === 'FAIL'
+            ).length;
+
+            const report = {
+              module: '10.6.2.4',
+              serverVersion: EXPECTED_VERSION,
+              protocolVersion,
+              timestamp: new Date().toISOString(),
+              expected,
+              passed,
+              failed,
+              results
+            };
+
+            fs.writeFileSync(
+              'mcp-protocol-results.json',
+              JSON.stringify(report, null, 2)
+            );
+
+            const summary = [
+              '## Worknely MCP Protocol Testing',
+              '',
+              `Expected: ${expected}`,
+              `Passed: ${passed}`,
+              `Failed: ${failed}`,
+              `Protocol: ${protocolVersion}`,
+              `Server: ${EXPECTED_VERSION}`
+            ].join('\n');
+
+            console.log(`\n${summary}`);
+
+            if (process.env.GITHUB_STEP_SUMMARY) {
+
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                summary + '\n'
+              );
+            }
+
+            if (
+              passed !== expected ||
+              failed !== 0
+            ) {
+              process.exitCode = 1;
+            }
+          }
+
+          main().catch(() => {
+            console.error(
+              'FAIL: MCP protocol testing engine'
+            );
+
+            process.exitCode = 1;
+          });
+
+          EOF
+
+          node --check protocol-tests.cjs
+
+      - name: Execute MCP protocol tests
+        timeout-minutes: 5
+        run: |
+          cd "$RUNNER_TEMP/worknely-mcp-protocol"
+
+          node protocol-tests.cjs
+
+      - name: Upload MCP protocol report
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-mcp-protocol-report
+          path: ${{ runner.temp }}/worknely-mcp-protocol/mcp-protocol-results.json
+          retention-days: 7
+          if-no-files-found: warn
