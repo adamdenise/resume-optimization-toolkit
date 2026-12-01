@@ -1,8 +1,7 @@
-
 /*
- * WORKNELY V7.16.12
- * Professional PDF Stability Fix
- * CDN Recovery and Unicode Support
+ * WORKNELY V7.21.6.13.3.2.2.1.5
+ * Secure Local PDF Engine
+ * Local Verified Assets and Unicode Support
  * Direct PDF Generation
  * iOS Download and Sharing
  * Six Language Interface
@@ -13,19 +12,32 @@
 (() => {
   "use strict";
 
-  const VERSION = "7.16.12";
+  const VERSION = "7.21.6.13.3.2.2.1.5";
   const ROOT_ID = "wnProfessionalPDFExport";
   const STYLE_ID = "wn-professional-pdf-styles";
 
-  const PDF_LIBRARIES = [
-    "https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js",
-    "https://unpkg.com/jspdf@2.5.2/dist/jspdf.umd.min.js"
-  ];
+  const EXPECTED_JSPDF_VERSION = "4.2.1";
 
-  const FONT_SOURCES = [
-    "https://cdn.jsdelivr.net/gh/notofonts/noto-fonts@main/hinted/ttf/NotoSans/",
-    "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSans/"
-  ];
+  const PDF_LIBRARIES = Object.freeze([
+    new URL(
+      "assets/pdf-export/jspdf/4.2.1/jspdf.umd.min.js",
+      window.location.href
+    ).href
+  ]);
+
+  const FONT_SOURCES = Object.freeze([
+    new URL(
+      "assets/pdf-export/fonts/noto-sans/",
+      window.location.href
+    ).href
+  ]);
+
+  function isExpectedPDFLibrary() {
+    return (
+      typeof window.jspdf?.jsPDF === "function" &&
+      window.jspdf.jsPDF.version === EXPECTED_JSPDF_VERSION
+    );
+  }
 
   const LANGUAGES = [
     "en", "ro", "it", "de", "fr", "es"
@@ -466,7 +478,7 @@
 
         if (
           success &&
-          typeof window.jspdf?.jsPDF === "function"
+          isExpectedPDFLibrary()
         ) {
           resolve(window.jspdf.jsPDF);
         } else {
@@ -488,9 +500,15 @@
   }
 
   function loadPDFLibrary() {
-    if (typeof window.jspdf?.jsPDF === "function") {
+    if (isExpectedPDFLibrary()) {
       return Promise.resolve(
         window.jspdf.jsPDF
+      );
+    }
+
+    if (window.jspdf?.jsPDF) {
+      return Promise.reject(
+        createError("libraryError")
       );
     }
 
@@ -548,6 +566,8 @@
           {
             credentials: "omit",
             referrerPolicy: "no-referrer",
+            mode: "same-origin",
+            redirect: "error",
             signal: controller.signal
           }
         );
@@ -558,7 +578,7 @@
 
         const buffer = await response.arrayBuffer();
 
-        if (buffer.byteLength < 1000) {
+        if (buffer.byteLength < 1000 || buffer.byteLength > 10485760) {
           throw createError("fontError");
         }
 
@@ -572,7 +592,7 @@
         return bufferToBase64(buffer);
 
       } catch {
-        // Try the next available font source.
+        // Local font loading failed. No external fallback.
       } finally {
         clearTimeout(timer);
       }
@@ -2133,6 +2153,6 @@
 })();
 
 /*
- * END WORKNELY V7.16.12
+ * END WORKNELY V7.21.6.13.3.2.2.1.5
  * PROFESSIONAL PDF STABILITY FIX
  */
