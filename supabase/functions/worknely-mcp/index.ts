@@ -1,7 +1,8 @@
 // ============================================================
 // WORKNELY MCP SERVER
 // Module 10.6.2.1 - MCP Server Foundation
-// Version: 0.1.0
+// Patch 10.6.2.2.1 - TypeScript Buffer Compatibility Fix
+// Version: 0.1.1
 // Architecture: Stateless Streamable HTTP
 // Runtime: Supabase Edge Functions / Deno
 // ============================================================
@@ -20,8 +21,8 @@ import {
 
 const CONFIG = Object.freeze({
   name: "worknely-mcp",
-  version: "0.1.0",
-  module: "10.6.2.1",
+  version: "0.1.1",
+  module: "10.6.2.2.1",
   product: "Worknely",
   maxBodyBytes: 16384,
   website:
@@ -58,11 +59,12 @@ function errorResponse(
 
 // ============================================================
 // 03. REQUEST BODY PROTECTION
+// TypeScript ArrayBuffer compatibility fix
 // ============================================================
 
 async function readLimitedBody(
   request: Request
-): Promise<Uint8Array | Response> {
+): Promise<Uint8Array<ArrayBuffer> | Response> {
 
   const contentLength = request.headers.get(
     "content-length"
@@ -321,5 +323,6 @@ Deno.serve(async (request: Request) => {
 
 // ============================================================
 // END - WORKNELY MCP FOUNDATION
-// Module 10.6.2.1
+// Module 10.6.2.2.1
+// Version 0.1.1
 // ============================================================
