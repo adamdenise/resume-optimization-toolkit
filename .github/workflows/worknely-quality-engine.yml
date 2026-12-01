@@ -1,5 +1,8 @@
-# WORKNELY MODULE 10.1
-# Automated Quality Engine Foundation
+# WORKNELY MODULE 10.2.1
+# Workflow Dependency Hardening
+# Native Node.js 24 Actions
+# Restricted permissions
+# Automated quality validation
 
 name: Worknely Automated Quality Engine
 
@@ -21,12 +24,28 @@ jobs:
 
     steps:
       - name: Checkout Worknely
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Verify runtime environment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          node --version
+          npm --version
+          python3 --version
+
+          node -e "if (process.versions.node.split('.')[0] !== '24') process.exit(1)"
+
+          echo "PASS: Node.js 24 runtime"
 
       - name: Verify required files
         shell: bash
@@ -108,8 +127,11 @@ jobs:
           {
             echo "## Worknely Quality Engine"
             echo ""
+            echo "Module 10.2.1 - Dependency Hardening"
+            echo ""
             echo "| Validation | Result |"
             echo "|---|---|"
+            echo "| Node.js 24 runtime | PASS |"
             echo "| Required assets | PASS |"
             echo "| JavaScript syntax | PASS |"
             echo "| Premium PDF migration | PASS |"
@@ -117,4 +139,16 @@ jobs:
             echo ""
             echo "Static validation completed."
             echo "Browser runtime validation pending."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report validation failure
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## Worknely Quality Engine"
+            echo ""
+            echo "STATUS: FAILED"
+            echo ""
+            echo "Review the failed validation step."
           } >> "$GITHUB_STEP_SUMMARY"
