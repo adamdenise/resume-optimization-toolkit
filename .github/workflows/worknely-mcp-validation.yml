@@ -1,10 +1,13 @@
 
 # ============================================================
-# WORKNELY MODULE 10.6.2.5.1.7.3
-# Unified MCP Security & Runtime Validation
+# WORKNELY MODULE 10.6.2.5.1.8.1
+# Unified MCP Security & Protocol Validation
 # Server Version: 0.1.3
 # HTTP Runtime Test Suite: 1.0.0
+# MCP Protocol Test Suite: 2.0.0
 # Expected HTTP Tests: 35
+# Expected Protocol Tests: 35
+# Total Expected Tests: 70
 # Production Access: DISABLED
 # Deployment: DISABLED
 # ============================================================
@@ -33,12 +36,16 @@ jobs:
         shell: bash
 
     env:
+      MCP_MODULE: "10.6.2.5.1.8.1"
       MCP_DIR: supabase/functions/worknely-mcp
       MCP_SERVER_VERSION: "0.1.3"
       MCP_SDK_VERSION: "1.32.2"
       HONO_NODE_VERSION: "2.1.8"
       MCP_HTTP_TEST_FILE: http-security_test.ts
+      MCP_PROTOCOL_TEST_FILE: mcp-protocol_test.ts
       MCP_EXPECTED_HTTP_TESTS: "35"
+      MCP_EXPECTED_PROTOCOL_TESTS: "35"
+      MCP_EXPECTED_TOTAL_TESTS: "70"
       NO_COLOR: "1"
 
     steps:
@@ -196,55 +203,102 @@ jobs:
           done
 
       # ======================================================
-      # 07. HTTP RUNTIME TEST SUITE INTEGRITY
+      # 07. UNIFIED TEST SUITE INVENTORY
       # ======================================================
 
-      - name: Verify HTTP runtime test suite
+      - name: Verify HTTP and MCP test suites
         working-directory: supabase/functions/worknely-mcp
         run: |
           set -euo pipefail
 
           test -s "$MCP_HTTP_TEST_FILE"
+          test -s "$MCP_PROTOCOL_TEST_FILE"
 
-          grep -Fq '10.6.2.5.1.7.2' "$MCP_HTTP_TEST_FILE"
-
-          grep -Fq \
-            'import { handleRequest } from "./index.ts";' \
+          grep -Fq '10.6.2.5.1.7.2' \
             "$MCP_HTTP_TEST_FILE"
+
+          grep -Fq '10.6.2.5.1.8' \
+            "$MCP_PROTOCOL_TEST_FILE"
+
+          for FILE in \
+            "$MCP_HTTP_TEST_FILE" \
+            "$MCP_PROTOCOL_TEST_FILE"
+          do
+
+            grep -Fq \
+              'import { handleRequest } from "./index.ts";' \
+              "$FILE"
+
+          done
 
           python3 - <<'PY'
           import os
           import re
           from pathlib import Path
 
-          path = Path(os.environ["MCP_HTTP_TEST_FILE"])
-          expected_count = int(
-              os.environ["MCP_EXPECTED_HTTP_TESTS"]
-          )
-
-          source = path.read_text(encoding="utf-8")
-
-          tests = re.findall(
-              r'Deno\.test\(\s*"HTTP-(\d{2}):',
-              source
-          )
-
-          expected = [
-              f"{number:02d}"
-              for number in range(1, expected_count + 1)
+          suites = [
+              (
+                  "HTTP",
+                  os.environ["MCP_HTTP_TEST_FILE"],
+                  int(os.environ["MCP_EXPECTED_HTTP_TESTS"])
+              ),
+              (
+                  "MCP",
+                  os.environ["MCP_PROTOCOL_TEST_FILE"],
+                  int(os.environ["MCP_EXPECTED_PROTOCOL_TESTS"])
+              )
           ]
 
-          if sorted(tests) != expected:
-              raise SystemExit(
-                  f"FAIL: Invalid HTTP test inventory: {tests}"
+          total = 0
+
+          for prefix, filename, expected_count in suites:
+
+              source = Path(filename).read_text(
+                  encoding="utf-8"
               )
 
-          for number in tests:
-              print(f"PASS: HTTP-{number} registered")
+              tests = re.findall(
+                  rf'Deno\.test\(\s*"{prefix}-(\d{{2}}):',
+                  source
+              )
+
+              expected = [
+                  f"{number:02d}"
+                  for number in range(1, expected_count + 1)
+              ]
+
+              if sorted(tests) != expected:
+                  raise SystemExit(
+                      f"FAIL: Invalid {prefix} inventory: {tests}"
+                  )
+
+              if re.search(r"\bfetch\s*\(", source):
+                  raise SystemExit(
+                      f"FAIL: Network fetch detected in {filename}"
+                  )
+
+              for number in tests:
+                  print(f"PASS: {prefix}-{number} registered")
+
+              total += len(tests)
+
+              print(
+                  f"PASS: {len(tests)}/{expected_count} "
+                  f"{prefix} tests registered"
+              )
+
+          expected_total = int(
+              os.environ["MCP_EXPECTED_TOTAL_TESTS"]
+          )
+
+          if total != expected_total:
+              raise SystemExit(
+                  f"FAIL: Expected {expected_total}, found {total}"
+              )
 
           print(
-              f"PASS: {len(tests)}/{expected_count} "
-              "HTTP runtime tests registered"
+              f"PASS: {total}/{expected_total} "
+              "combined tests registered"
           )
           PY
 
@@ -294,6 +348,7 @@ jobs:
             deno.json \
             package.json \
             "$MCP_HTTP_TEST_FILE" \
+            "$MCP_PROTOCOL_TEST_FILE" \
             > "$RUNNER_TEMP/worknely-lock.sha256"
 
       # ======================================================
@@ -310,7 +365,8 @@ jobs:
             --lock=deno.lock \
             --frozen \
             index.ts \
-            "$MCP_HTTP_TEST_FILE"
+            "$MCP_HTTP_TEST_FILE" \
+            "$MCP_PROTOCOL_TEST_FILE"
 
           echo "PASS: Frozen MCP dependency resolution"
 
@@ -338,6 +394,14 @@ jobs:
             "$MCP_HTTP_TEST_FILE"
 
           echo "PASS: HTTP runtime test TypeScript validation"
+
+          deno check \
+            --config=deno.json \
+            --lock=deno.lock \
+            --frozen \
+            "$MCP_PROTOCOL_TEST_FILE"
+
+          echo "PASS: MCP protocol test TypeScript validation"
 
       # ======================================================
       # 11. DEPENDENCY GRAPH
@@ -460,12 +524,49 @@ jobs:
           echo "PASS: HTTP runtime test execution"
 
       # ======================================================
-      # 15. HTTP TEST RESULT VERIFICATION
+      # 15. MCP PROTOCOL TESTS
       # ======================================================
 
-      - name: Verify HTTP runtime test results
-        id: http_test_results
-        if: ${{ always() && steps.http_runtime_tests.outcome != 'skipped' }}
+      - name: Execute MCP protocol tests
+        id: mcp_protocol_tests
+        timeout-minutes: 3
+        if: ${{ !cancelled() && steps.security_audit.outcome == 'success' }}
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          echo "Starting Worknely MCP Protocol Tests"
+          echo "Target version: $MCP_SERVER_VERSION"
+          echo "Expected tests: $MCP_EXPECTED_PROTOCOL_TESTS"
+          echo "Production access: DISABLED"
+
+          deno test \
+            --config=deno.json \
+            --lock=deno.lock \
+            --frozen \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --junit-path="$RUNNER_TEMP/worknely-mcp-protocol-tests.xml" \
+            "$MCP_PROTOCOL_TEST_FILE" \
+            2>&1 | tee "$RUNNER_TEMP/worknely-mcp-protocol-tests.txt"
+
+          echo "PASS: MCP protocol test execution"
+
+      # ======================================================
+      # 16. UNIFIED TEST RESULT VERIFICATION
+      # ======================================================
+
+      - name: Verify all 70 HTTP and MCP test results
+        id: unified_test_results
+        if: ${{ always() }}
+        env:
+          HTTP_EXECUTION_OUTCOME: ${{ steps.http_runtime_tests.outcome }}
+          MCP_EXECUTION_OUTCOME: ${{ steps.mcp_protocol_tests.outcome }}
+          AUDIT_EXECUTION_OUTCOME: ${{ steps.security_audit.outcome }}
         run: |
           set -euo pipefail
 
@@ -477,81 +578,257 @@ jobs:
           from pathlib import Path
 
           temp = Path(os.environ["RUNNER_TEMP"])
-          expected = int(
-              os.environ["MCP_EXPECTED_HTTP_TESTS"]
+
+          module = os.environ["MCP_MODULE"]
+
+          server_version = os.environ["MCP_SERVER_VERSION"]
+
+          expected_total = int(
+              os.environ["MCP_EXPECTED_TOTAL_TESTS"]
           )
 
-          report = temp / "worknely-http-tests.xml"
+          suites = [
+              {
+                  "prefix": "HTTP",
+                  "name": "HTTP Runtime Security",
+                  "expected": int(
+                      os.environ["MCP_EXPECTED_HTTP_TESTS"]
+                  ),
+                  "report": "worknely-http-tests.xml",
+                  "output": "worknely-http-results.json",
+                  "outcome": os.environ.get(
+                      "HTTP_EXECUTION_OUTCOME", ""
+                  )
+              },
+              {
+                  "prefix": "MCP",
+                  "name": "MCP Protocol",
+                  "expected": int(
+                      os.environ["MCP_EXPECTED_PROTOCOL_TESTS"]
+                  ),
+                  "report": "worknely-mcp-protocol-tests.xml",
+                  "output": "worknely-mcp-protocol-results.json",
+                  "outcome": os.environ.get(
+                      "MCP_EXECUTION_OUTCOME", ""
+                  )
+              }
+          ]
 
-          if not report.is_file():
-              raise SystemExit(
-                  "FAIL: Missing HTTP runtime test report"
+          results = []
+
+          for suite in suites:
+
+              prefix = suite["prefix"]
+              expected = suite["expected"]
+
+              report = temp / suite["report"]
+
+              print(f"\nSUITE: {suite['name']}")
+
+              cases = []
+              report_error = None
+
+              if not report.is_file():
+
+                  report_error = "Missing JUnit report"
+
+              else:
+
+                  try:
+
+                      root = ET.parse(report).getroot()
+
+                      cases = list(root.iter("testcase"))
+
+                  except (ET.ParseError, OSError) as error:
+
+                      report_error = str(error)
+
+              failed = [
+                  case for case in cases
+                  if case.find("failure") is not None
+                  or case.find("error") is not None
+              ]
+
+              skipped = [
+                  case for case in cases
+                  if case.find("skipped") is not None
+                  and case not in failed
+              ]
+
+              passed = (
+                  len(cases) -
+                  len(failed) -
+                  len(skipped)
               )
 
-          root = ET.parse(report).getroot()
+              identifiers = []
 
-          cases = list(root.iter("testcase"))
+              test_details = []
 
-          failed = [
-              case for case in cases
-              if case.find("failure") is not None
-              or case.find("error") is not None
-          ]
+              for case in cases:
 
-          skipped = [
-              case for case in cases
-              if case.find("skipped") is not None
-          ]
+                  name = case.attrib.get("name", "")
 
-          passed = len(cases) - len(failed) - len(skipped)
+                  match = re.search(
+                      rf"{prefix}-(\d{{2}}):",
+                      name
+                  )
 
-          identifiers = []
+                  if match:
+                      identifiers.append(match.group(1))
 
-          for case in cases:
+                  if case in failed:
 
-              name = case.attrib.get("name", "")
-              match = re.search(r"HTTP-(\d{2}):", name)
+                      status = "FAIL"
 
-              if match:
-                  identifiers.append(match.group(1))
+                  elif case in skipped:
 
-              if case in failed:
-                  print(f"FAIL: {name}")
-              elif case in skipped:
-                  print(f"SKIP: {name}")
-              else:
-                  print(f"PASS: {name}")
+                      status = "SKIP"
 
-          expected_ids = [
-              f"{number:02d}"
-              for number in range(1, expected + 1)
-          ]
+                  else:
 
-          inventory_valid = (
-              sorted(identifiers) == expected_ids
+                      status = "PASS"
+
+                  print(f"{status}: {name}")
+
+                  test_details.append({
+                      "name": name,
+                      "status": status
+                  })
+
+              expected_ids = [
+                  f"{number:02d}"
+                  for number in range(1, expected + 1)
+              ]
+
+              inventory_valid = (
+                  sorted(identifiers) == expected_ids
+              )
+
+              suite_passed = (
+                  report_error is None
+                  and suite["outcome"] == "success"
+                  and len(cases) == expected
+                  and passed == expected
+                  and len(failed) == 0
+                  and len(skipped) == 0
+                  and inventory_valid
+              )
+
+              result = {
+                  "module": module,
+                  "server_version": server_version,
+                  "suite": suite["name"],
+                  "prefix": prefix,
+                  "expected": expected,
+                  "executed": len(cases),
+                  "passed": passed,
+                  "failed": len(failed),
+                  "skipped": len(skipped),
+                  "not_reported": max(
+                      0, expected - len(cases)
+                  ),
+                  "inventory_valid": inventory_valid,
+                  "execution_outcome": suite["outcome"],
+                  "report_error": report_error,
+                  "status": "PASS" if suite_passed else "FAIL",
+                  "tests": test_details
+              }
+
+              output_path = temp / suite["output"]
+
+              output_path.write_text(
+                  json.dumps(result, indent=2),
+                  encoding="utf-8"
+              )
+
+              results.append(result)
+
+              print(
+                  f"{result['status']}: "
+                  f"{passed}/{expected} {prefix} tests"
+              )
+
+              if report_error:
+
+                  print(f"FAIL: {report_error}")
+
+          total_executed = sum(
+              item["executed"] for item in results
           )
 
-          results = {
-              "module": "10.6.2.5.1.7.3",
-              "server_version": os.environ[
-                  "MCP_SERVER_VERSION"
-              ],
-              "expected": expected,
-              "executed": len(cases),
-              "passed": passed,
-              "failed": len(failed),
-              "skipped": len(skipped),
-              "inventory_valid": inventory_valid
+          total_passed = sum(
+              item["passed"] for item in results
+          )
+
+          total_failed = sum(
+              item["failed"] for item in results
+          )
+
+          total_skipped = sum(
+              item["skipped"] for item in results
+          )
+
+          total_not_reported = sum(
+              item["not_reported"] for item in results
+          )
+
+          audit_outcome = os.environ.get(
+              "AUDIT_EXECUTION_OUTCOME", ""
+          )
+
+          all_passed = (
+              sum(item["expected"] for item in results)
+                  == expected_total
+              and total_executed == expected_total
+              and total_passed == expected_total
+              and total_failed == 0
+              and total_skipped == 0
+              and total_not_reported == 0
+              and audit_outcome == "success"
+              and all(
+                  item["status"] == "PASS"
+                  for item in results
+              )
+          )
+
+          combined = {
+              "module": module,
+              "server_version": server_version,
+              "expected": expected_total,
+              "executed": total_executed,
+              "passed": total_passed,
+              "failed": total_failed,
+              "skipped": total_skipped,
+              "not_reported": total_not_reported,
+              "audit_outcome": audit_outcome,
+              "status": "PASS" if all_passed else "FAIL",
+              "production_deployment": False,
+              "suites": results
           }
 
-          summary = temp / "worknely-http-results.json"
+          combined_path = (
+              temp / "worknely-unified-test-results.json"
+          )
 
-          summary.write_text(
-              json.dumps(results, indent=2),
+          combined_path.write_text(
+              json.dumps(combined, indent=2),
               encoding="utf-8"
           )
 
-          print(json.dumps(results, indent=2))
+          print("\nCOMBINED RESULTS")
+
+          print(
+              json.dumps(
+                  {
+                      key: value
+                      for key, value in combined.items()
+                      if key != "suites"
+                  },
+                  indent=2
+              )
+          )
 
           with open(
               os.environ["GITHUB_OUTPUT"],
@@ -559,33 +836,65 @@ jobs:
               encoding="utf-8"
           ) as output:
 
-              output.write(f"executed={len(cases)}\n")
-              output.write(f"passed={passed}\n")
-              output.write(f"failed={len(failed)}\n")
-              output.write(f"skipped={len(skipped)}\n")
+              for result in results:
 
-          if (
-              len(cases) != expected
-              or passed != expected
-              or failed
-              or skipped
-              or not inventory_valid
-          ):
+                  prefix = result["prefix"].lower()
+
+                  for key in (
+                      "executed",
+                      "passed",
+                      "failed",
+                      "skipped",
+                      "not_reported",
+                      "status"
+                  ):
+
+                      output.write(
+                          f"{prefix}_{key}={result[key]}\n"
+                      )
+
+              output.write(
+                  f"total_executed={total_executed}\n"
+              )
+
+              output.write(
+                  f"total_passed={total_passed}\n"
+              )
+
+              output.write(
+                  f"total_failed={total_failed}\n"
+              )
+
+              output.write(
+                  f"total_skipped={total_skipped}\n"
+              )
+
+              output.write(
+                  f"total_not_reported={total_not_reported}\n"
+              )
+
+              output.write(
+                  f"gate_status={combined['status']}\n"
+              )
+
+          if not all_passed:
+
               raise SystemExit(
-                  "FAIL: HTTP runtime security gate"
+                  "FAIL: Unified HTTP and MCP security gate"
               )
 
           print(
-              f"PASS: {passed}/{expected} "
-              "HTTP runtime security tests"
+              f"PASS: {total_passed}/{expected_total} "
+              "combined HTTP and MCP tests"
           )
           PY
 
       # ======================================================
-      # 16. SOURCE AND DEPENDENCY INTEGRITY
+      # 17. SOURCE AND DEPENDENCY INTEGRITY
       # ======================================================
 
       - name: Verify source and dependency integrity
+        id: source_integrity
         if: always()
         working-directory: supabase/functions/worknely-mcp
         run: |
@@ -600,13 +909,15 @@ jobs:
             deno.lock \
             deno.json \
             package.json \
-            "$MCP_HTTP_TEST_FILE"
+            "$MCP_HTTP_TEST_FILE" \
+            "$MCP_PROTOCOL_TEST_FILE"
 
           echo "PASS: Source and dependency integrity"
           echo "PASS: HTTP runtime test suite integrity"
+          echo "PASS: MCP protocol test suite integrity"
 
       # ======================================================
-      # 17. VALIDATION ARTIFACTS
+      # 18. VALIDATION ARTIFACTS
       # ======================================================
 
       - name: Upload validation artifacts
@@ -621,7 +932,7 @@ jobs:
           if-no-files-found: warn
 
       # ======================================================
-      # 18. SECURITY AUDIT ARTIFACTS
+      # 19. SECURITY AUDIT ARTIFACTS
       # ======================================================
 
       - name: Upload security audit report
@@ -636,7 +947,7 @@ jobs:
           if-no-files-found: warn
 
       # ======================================================
-      # 19. HTTP RUNTIME TEST ARTIFACTS
+      # 20. HTTP RUNTIME TEST ARTIFACTS
       # ======================================================
 
       - name: Upload HTTP runtime security reports
@@ -652,54 +963,168 @@ jobs:
           if-no-files-found: warn
 
       # ======================================================
-      # 20. SECURITY VALIDATION SUMMARY
+      # 21. MCP PROTOCOL TEST ARTIFACTS
       # ======================================================
 
-      - name: MCP security validation summary
+      - name: Upload MCP protocol security reports
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-mcp-protocol-report
+          path: |
+            ${{ runner.temp }}/worknely-mcp-protocol-tests.txt
+            ${{ runner.temp }}/worknely-mcp-protocol-tests.xml
+            ${{ runner.temp }}/worknely-mcp-protocol-results.json
+          retention-days: 7
+          if-no-files-found: warn
+
+      # ======================================================
+      # 22. UNIFIED TEST ARTIFACTS
+      # ======================================================
+
+      - name: Upload unified 70-test validation report
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-mcp-unified-70-test-report
+          path: |
+            ${{ runner.temp }}/worknely-unified-test-results.json
+            ${{ runner.temp }}/worknely-http-tests.xml
+            ${{ runner.temp }}/worknely-mcp-protocol-tests.xml
+            ${{ runner.temp }}/worknely-mcp-audit.txt
+            ${{ runner.temp }}/worknely-lock.sha256
+          retention-days: 7
+          if-no-files-found: warn
+
+      # ======================================================
+      # 23. UNIFIED SECURITY TEST GATE
+      # ======================================================
+
+      - name: Enforce unified security test gate
+        id: unified_security_gate
         if: always()
         env:
           AUDIT_OUTCOME: ${{ steps.security_audit.outcome }}
           HTTP_OUTCOME: ${{ steps.http_runtime_tests.outcome }}
-          HTTP_RESULTS_OUTCOME: ${{ steps.http_test_results.outcome }}
-          HTTP_EXECUTED: ${{ steps.http_test_results.outputs.executed }}
-          HTTP_PASSED: ${{ steps.http_test_results.outputs.passed }}
-          HTTP_FAILED: ${{ steps.http_test_results.outputs.failed }}
-          HTTP_SKIPPED: ${{ steps.http_test_results.outputs.skipped }}
+          MCP_OUTCOME: ${{ steps.mcp_protocol_tests.outcome }}
+          RESULTS_OUTCOME: ${{ steps.unified_test_results.outcome }}
+          INTEGRITY_OUTCOME: ${{ steps.source_integrity.outcome }}
+          TOTAL_PASSED: ${{ steps.unified_test_results.outputs.total_passed }}
+          TOTAL_FAILED: ${{ steps.unified_test_results.outputs.total_failed }}
+          TOTAL_SKIPPED: ${{ steps.unified_test_results.outputs.total_skipped }}
+          TOTAL_NOT_REPORTED: ${{ steps.unified_test_results.outputs.total_not_reported }}
+          GATE_STATUS: ${{ steps.unified_test_results.outputs.gate_status }}
+        run: |
+          set -euo pipefail
+
+          test "$AUDIT_OUTCOME" = "success"
+          test "$HTTP_OUTCOME" = "success"
+          test "$MCP_OUTCOME" = "success"
+          test "$RESULTS_OUTCOME" = "success"
+          test "$INTEGRITY_OUTCOME" = "success"
+
+          test "$TOTAL_PASSED" = "$MCP_EXPECTED_TOTAL_TESTS"
+          test "$TOTAL_FAILED" = "0"
+          test "$TOTAL_SKIPPED" = "0"
+          test "$TOTAL_NOT_REPORTED" = "0"
+          test "$GATE_STATUS" = "PASS"
+
+          echo "PASS: Dependency Security Audit"
+          echo "PASS: HTTP Runtime Security Tests"
+          echo "PASS: MCP Protocol Tests"
+          echo "PASS: Source and Dependency Integrity"
+
+          echo "PASS: Unified 70-Test Security Gate"
+
+          echo "Release Security Gate: PENDING"
+          echo "Deployment: NOT PERFORMED"
+
+      # ======================================================
+      # 24. UNIFIED SECURITY VALIDATION SUMMARY
+      # ======================================================
+
+      - name: MCP unified security validation summary
+        if: always()
+        env:
+          AUDIT_OUTCOME: ${{ steps.security_audit.outcome }}
+          HTTP_OUTCOME: ${{ steps.http_runtime_tests.outcome }}
+          MCP_OUTCOME: ${{ steps.mcp_protocol_tests.outcome }}
+          HTTP_EXECUTED: ${{ steps.unified_test_results.outputs.http_executed }}
+          HTTP_PASSED: ${{ steps.unified_test_results.outputs.http_passed }}
+          HTTP_FAILED: ${{ steps.unified_test_results.outputs.http_failed }}
+          HTTP_SKIPPED: ${{ steps.unified_test_results.outputs.http_skipped }}
+          HTTP_STATUS: ${{ steps.unified_test_results.outputs.http_status }}
+          MCP_EXECUTED: ${{ steps.unified_test_results.outputs.mcp_executed }}
+          MCP_PASSED: ${{ steps.unified_test_results.outputs.mcp_passed }}
+          MCP_FAILED: ${{ steps.unified_test_results.outputs.mcp_failed }}
+          MCP_SKIPPED: ${{ steps.unified_test_results.outputs.mcp_skipped }}
+          MCP_STATUS: ${{ steps.unified_test_results.outputs.mcp_status }}
+          TOTAL_EXECUTED: ${{ steps.unified_test_results.outputs.total_executed }}
+          TOTAL_PASSED: ${{ steps.unified_test_results.outputs.total_passed }}
+          TOTAL_FAILED: ${{ steps.unified_test_results.outputs.total_failed }}
+          TOTAL_SKIPPED: ${{ steps.unified_test_results.outputs.total_skipped }}
+          TOTAL_NOT_REPORTED: ${{ steps.unified_test_results.outputs.total_not_reported }}
+          INTEGRITY_OUTCOME: ${{ steps.source_integrity.outcome }}
+          GATE_OUTCOME: ${{ steps.unified_security_gate.outcome }}
           JOB_STATUS: ${{ job.status }}
         run: |
           {
-            echo "## Worknely MCP Security Validation"
+            echo "## Worknely MCP Unified Security Validation"
             echo ""
-            echo "- Module: 10.6.2.5.1.7.3"
+            echo "- Module: $MCP_MODULE"
             echo "- Server version: $MCP_SERVER_VERSION"
             echo "- MCP SDK: $MCP_SDK_VERSION"
             echo "- Hono Node Server: $HONO_NODE_VERSION"
             echo "- Frozen Lockfile: REQUIRED"
-            echo "- Audit outcome: $AUDIT_OUTCOME"
+            echo "- Dependency audit: $AUDIT_OUTCOME"
             echo ""
             echo "### HTTP Runtime Security"
             echo ""
-            echo "- Expected tests: $MCP_EXPECTED_HTTP_TESTS"
+            echo "- Expected: $MCP_EXPECTED_HTTP_TESTS"
             echo "- Executed: ${HTTP_EXECUTED:-NOT AVAILABLE}"
             echo "- Passed: ${HTTP_PASSED:-NOT AVAILABLE}"
             echo "- Failed: ${HTTP_FAILED:-NOT AVAILABLE}"
             echo "- Skipped: ${HTTP_SKIPPED:-NOT AVAILABLE}"
-            echo "- Execution outcome: $HTTP_OUTCOME"
-            echo "- Result verification: $HTTP_RESULTS_OUTCOME"
+            echo "- Execution: $HTTP_OUTCOME"
+            echo "- Status: ${HTTP_STATUS:-NOT AVAILABLE}"
             echo ""
-            echo "### Release Status"
+            echo "### MCP Protocol Tests"
             echo ""
+            echo "- Expected: $MCP_EXPECTED_PROTOCOL_TESTS"
+            echo "- Executed: ${MCP_EXECUTED:-NOT AVAILABLE}"
+            echo "- Passed: ${MCP_PASSED:-NOT AVAILABLE}"
+            echo "- Failed: ${MCP_FAILED:-NOT AVAILABLE}"
+            echo "- Skipped: ${MCP_SKIPPED:-NOT AVAILABLE}"
+            echo "- Execution: $MCP_OUTCOME"
+            echo "- Status: ${MCP_STATUS:-NOT AVAILABLE}"
+            echo ""
+            echo "### Combined Test Results"
+            echo ""
+            echo "- Expected: $MCP_EXPECTED_TOTAL_TESTS"
+            echo "- Executed: ${TOTAL_EXECUTED:-NOT AVAILABLE}"
+            echo "- Passed: ${TOTAL_PASSED:-NOT AVAILABLE}"
+            echo "- Failed: ${TOTAL_FAILED:-NOT AVAILABLE}"
+            echo "- Skipped: ${TOTAL_SKIPPED:-NOT AVAILABLE}"
+            echo "- Not reported: ${TOTAL_NOT_REPORTED:-NOT AVAILABLE}"
+            echo ""
+            echo "### Security and Release Status"
+            echo ""
+            echo "- Source integrity: $INTEGRITY_OUTCOME"
+            echo "- Unified 70-Test Gate: $GATE_OUTCOME"
             echo "- Job status: $JOB_STATUS"
-            echo "- Protocol tests: PENDING"
             echo "- Release Security Gate: PENDING"
             echo "- Production access: DISABLED"
             echo "- Deployment: NOT PERFORMED"
+            echo "- ChatGPT Integration: PENDING"
           } >> "$GITHUB_STEP_SUMMARY"
 
 # ============================================================
-# END - WORKNELY MCP SECURITY VALIDATION
-# Module 10.6.2.5.1.7.3
+# END - WORKNELY MCP UNIFIED SECURITY VALIDATION
+# Module 10.6.2.5.1.8.1
 # Server Version: 0.1.3
-# Expected HTTP Runtime Tests: 35
+# HTTP Runtime Tests: 35
+# MCP Protocol Tests: 35
+# Total Expected Tests: 70
+# Release Security Gate: PENDING
 # Production Deployment: DISABLED
 # ============================================================
