@@ -1,775 +1,138 @@
 
 # ============================================================
-# WORKNELY MODULE 10.6.2.5.1.9
-# MCP Release Security Gate
-# Release Gate Version: 1.0.0
-# Target Server Version: 0.1.3
-# Protocol Test Suite Version: 2.0.1
-# Required HTTP Tests: 35
-# Required MCP Tests: 35
-# Required Total Tests: 70
-# Legacy Public Protocol Testing: REMOVED
+# WORKNELY MODULE 10.6.2.5.1.9.2.2
+# Supabase Runtime Compatibility
+# Version: 1.0.0
+# Target MCP Server: 0.1.3
+# Execution: Isolated GitHub Actions Runner
 # Production Access: DISABLED
-# Deployment: DISABLED
+# Production Deployment: DISABLED
 # ============================================================
 
-name: Worknely MCP Release Security Gate
+name: Worknely MCP Production Readiness
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
-  group: worknely-mcp-release-security-gate
+  group: worknely-mcp-production-readiness
   cancel-in-progress: false
 
 jobs:
-  release-security-gate:
+  runtime-compatibility:
 
     runs-on: ubuntu-24.04
 
-    timeout-minutes: 15
+    timeout-minutes: 40
 
     defaults:
       run:
         shell: bash
 
     env:
-      MCP_MODULE: "10.6.2.5.1.9"
-      RELEASE_GATE_VERSION: "1.0.0"
+      MCP_MODULE: "10.6.2.5.1.9.2.2"
 
-      SECURITY_BRANCH: security/mcp-10.6.2.5.1.2
+      MCP_SERVER_VERSION: "0.1.3"
+
+      MCP_SDK_VERSION: "1.32.2"
+
+      HONO_NODE_VERSION: "2.1.8"
+
+      SUPABASE_CLI_VERSION: "3.4.0"
 
       MCP_DIR: supabase/functions/worknely-mcp
 
-      MCP_SERVER_VERSION: "0.1.3"
-      MCP_PACKAGE_VERSION: "0.1.2"
-      MCP_PROTOCOL_SUITE_VERSION: "2.0.1"
+      BASELINE_COMMIT: 1c80ded308e852dcb3edddb5fd715b5571fb146e
 
-      MCP_SDK_VERSION: "1.32.2"
-      HONO_NODE_VERSION: "2.1.8"
-
-      MCP_EXPECTED_HTTP_TESTS: "35"
-      MCP_EXPECTED_PROTOCOL_TESTS: "35"
-      MCP_EXPECTED_TOTAL_TESTS: "70"
-
-      VALIDATION_MODULE: "10.6.2.5.1.8.1"
-
-      VALIDATION_WORKFLOW: .github/workflows/worknely-mcp-validation.yml
-
-      VALIDATED_COMMIT: 1c80ded308e852dcb3edddb5fd715b5571fb146e
-
-      VALIDATION_RUN_ID: "47088635759"
-      VALIDATION_JOB_ID: "144191354596"
-
-      VALIDATION_ARTIFACT_ID: "15710440375"
-
-      VALIDATION_ARTIFACT_NAME: worknely-mcp-unified-70-test-report
-
-      VALIDATION_ARTIFACT_SHA256: 0089cec11baffe63cbc7a293cfd70bb102b469978e0d9fed9b54f298c4363d67
+      EXPECTED_TESTS: "70"
 
       NO_COLOR: "1"
 
     steps:
 
       # ======================================================
-      # 01. SECURITY BRANCH ENFORCEMENT
+      # 01. BRANCH SECURITY GUARD
       # ======================================================
 
-      - name: Verify release security branch
+      - name: Verify approved readiness branch
         run: |
           set -euo pipefail
 
           test "$GITHUB_REF" = \
-            "refs/heads/$SECURITY_BRANCH"
+            "refs/heads/security/mcp-production-readiness"
 
-          echo "PASS: Release security branch"
+          test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
 
-          echo "Production deployment: DISABLED"
+          echo "PASS: Approved readiness branch"
 
       # ======================================================
-      # 02. CHECKOUT CANDIDATE
+      # 02. CHECKOUT
       # ======================================================
 
-      - name: Checkout release candidate
+      - name: Checkout Worknely
         uses: actions/checkout@v7
         with:
-          persist-credentials: false
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Verify candidate identity
+      # ======================================================
+      # 03. BASELINE INTEGRITY
+      # ======================================================
+
+      - name: Verify validated MCP baseline
         run: |
           set -euo pipefail
 
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-
-          git cat-file -e "${VALIDATED_COMMIT}^{commit}"
-
-          git merge-base --is-ancestor \
-            "$VALIDATED_COMMIT" \
-            "$GITHUB_SHA"
-
-          echo "Validated commit: $VALIDATED_COMMIT"
-          echo "Candidate commit: $GITHUB_SHA"
-
-          echo "PASS: Candidate ancestry"
-
-      # ======================================================
-      # 03. INITIALIZE EVIDENCE WORKSPACE
-      # ======================================================
-
-      - name: Initialize release evidence workspace
-        run: |
-          set -euo pipefail
-
-          mkdir -p \
-            "$RUNNER_TEMP/worknely-release-gate/evidence"
-
-          mkdir -p \
-            "$RUNNER_TEMP/worknely-release-gate/reports"
-
-          echo "PASS: Isolated release workspace"
-
-      # ======================================================
-      # 04. VERIFY ORIGINAL VALIDATION RUN
-      # ======================================================
-
-      - name: Verify trusted GitHub validation run
-        id: validation_run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-
-          REPORT_DIR="$RUNNER_TEMP/worknely-release-gate/reports"
-
-          gh api \
-            "repos/$GITHUB_REPOSITORY/actions/runs/$VALIDATION_RUN_ID" \
-            > "$REPORT_DIR/validation-run.json"
-
-          gh api \
-            "repos/$GITHUB_REPOSITORY/actions/jobs/$VALIDATION_JOB_ID" \
-            > "$REPORT_DIR/validation-job.json"
-
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          directory = (
-              Path(os.environ["RUNNER_TEMP"])
-              / "worknely-release-gate"
-              / "reports"
-          )
-
-          run = json.loads(
-              (directory / "validation-run.json").read_text()
-          )
-
-          job = json.loads(
-              (directory / "validation-job.json").read_text()
-          )
-
-          expected_repository = os.environ[
-              "GITHUB_REPOSITORY"
-          ]
-
-          expected_commit = os.environ[
-              "VALIDATED_COMMIT"
-          ]
-
-          expected_run = int(
-              os.environ["VALIDATION_RUN_ID"]
-          )
-
-          expected_job = int(
-              os.environ["VALIDATION_JOB_ID"]
-          )
-
-          assert run["id"] == expected_run
-          assert run["status"] == "completed"
-          assert run["conclusion"] == "success"
-
-          assert run["event"] == "workflow_dispatch"
-
-          assert run["head_sha"] == expected_commit
-
-          assert run["head_branch"] == os.environ[
-              "SECURITY_BRANCH"
-          ]
-
-          assert run["repository"]["full_name"] == (
-              expected_repository
-          )
-
-          assert run["head_repository"]["full_name"] == (
-              expected_repository
-          )
-
-          assert run["path"] == os.environ[
-              "VALIDATION_WORKFLOW"
-          ]
-
-          assert job["id"] == expected_job
-          assert job["run_id"] == expected_run
-          assert job["head_sha"] == expected_commit
-          assert job["status"] == "completed"
-          assert job["conclusion"] == "success"
-
-          steps = {
-              item["name"]: item["conclusion"]
-              for item in job.get("steps", [])
-          }
-
-          required_steps = [
-              "Verify security branch",
-              "Verify HTTP and MCP test suites",
-              "Verify dependency configuration",
-              "Resolve frozen MCP dependencies",
-              "Validate TypeScript",
-              "Verify dependency graph",
-              "Verify resolved dependency versions",
-              "Run frozen dependency security audit",
-              "Execute HTTP runtime security tests",
-              "Execute MCP protocol tests",
-              "Verify all 70 HTTP and MCP test results",
-              "Verify source and dependency integrity",
-              "Upload unified 70-test validation report",
-              "Enforce unified security test gate"
-          ]
-
-          for step in required_steps:
-
-              if steps.get(step) != "success":
-
-                  raise SystemExit(
-                      f"FAIL: Required validation step: {step}"
-                  )
-
-              print(f"PASS: {step}")
-
-          print("PASS: Trusted validation run")
-          print("PASS: Trusted validation job")
-          print("PASS: Exact validated commit")
-          PY
-
-      # ======================================================
-      # 05. VERIFY ARTIFACT METADATA
-      # ======================================================
-
-      - name: Verify security artifact metadata
-        id: artifact_metadata
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-
-          REPORT_DIR="$RUNNER_TEMP/worknely-release-gate/reports"
-
-          gh api \
-            "repos/$GITHUB_REPOSITORY/actions/artifacts/$VALIDATION_ARTIFACT_ID" \
-            > "$REPORT_DIR/artifact-metadata.json"
-
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          path = (
-              Path(os.environ["RUNNER_TEMP"])
-              / "worknely-release-gate"
-              / "reports"
-              / "artifact-metadata.json"
-          )
-
-          artifact = json.loads(path.read_text())
-
-          assert artifact["id"] == int(
-              os.environ["VALIDATION_ARTIFACT_ID"]
-          )
-
-          assert artifact["name"] == os.environ[
-              "VALIDATION_ARTIFACT_NAME"
-          ]
-
-          assert artifact["expired"] is False
-
-          assert 0 < artifact["size_in_bytes"] <= 10485760
-
-          assert artifact["workflow_run"]["id"] == int(
-              os.environ["VALIDATION_RUN_ID"]
-          )
-
-          assert artifact["workflow_run"]["head_sha"] == (
-              os.environ["VALIDATED_COMMIT"]
-          )
-
-          expected_digest = (
-              "sha256:"
-              + os.environ["VALIDATION_ARTIFACT_SHA256"]
-          )
-
-          assert artifact["digest"] == expected_digest
-
-          print("PASS: Artifact identity")
-          print("PASS: Artifact run association")
-          print("PASS: Artifact SHA-256 metadata")
-          PY
-
-      # ======================================================
-      # 06. DOWNLOAD AND VERIFY ARTIFACT
-      # ======================================================
-
-      - name: Download verified release evidence
-        id: artifact_download
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-
-          RELEASE_DIR="$RUNNER_TEMP/worknely-release-gate"
-
-          gh api \
-            "repos/$GITHUB_REPOSITORY/actions/artifacts/$VALIDATION_ARTIFACT_ID/zip" \
-            > "$RELEASE_DIR/evidence.zip"
-
-          test -s "$RELEASE_DIR/evidence.zip"
-
-          printf '%s  %s\n' \
-            "$VALIDATION_ARTIFACT_SHA256" \
-            "$RELEASE_DIR/evidence.zip" \
-            | sha256sum -c -
-
-          python3 - <<'PY'
-          import os
-          import zipfile
-          from pathlib import Path
-
-          directory = (
-              Path(os.environ["RUNNER_TEMP"])
-              / "worknely-release-gate"
-          )
-
-          expected = {
-              "worknely-unified-test-results.json",
-              "worknely-http-tests.xml",
-              "worknely-mcp-protocol-tests.xml",
-              "worknely-mcp-audit.txt",
-              "worknely-lock.sha256"
-          }
-
-          with zipfile.ZipFile(
-              directory / "evidence.zip"
-          ) as archive:
-
-              entries = archive.infolist()
-
-              names = [entry.filename for entry in entries]
-
-              if (
-                  len(names) != len(expected)
-                  or set(names) != expected
-              ):
-                  raise SystemExit(
-                      f"FAIL: Unexpected archive inventory: {names}"
-                  )
-
-              total_size = sum(
-                  entry.file_size for entry in entries
-              )
-
-              assert total_size <= 10485760
-
-              for entry in entries:
-
-                  assert not entry.is_dir()
-
-                  mode = (
-                      entry.external_attr >> 16
-                  ) & 0o170000
-
-                  assert mode != 0o120000
-
-                  target = (
-                      directory
-                      / "evidence"
-                      / entry.filename
-                  )
-
-                  target.write_bytes(
-                      archive.read(entry)
-                  )
-
-                  print(
-                      f"PASS: Extracted {entry.filename}"
-                  )
-
-          print("PASS: Verified evidence archive")
-          PY
-
-      # ======================================================
-      # 07. VERIFY UNIFIED TEST EVIDENCE
-      # ======================================================
-
-      - name: Verify unified 70-test security report
-        id: test_evidence
-        run: |
-          set -euo pipefail
-
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          directory = (
-              Path(os.environ["RUNNER_TEMP"])
-              / "worknely-release-gate"
-              / "evidence"
-          )
-
-          report = json.loads(
-              (
-                  directory
-                  / "worknely-unified-test-results.json"
-              ).read_text()
-          )
-
-          expected_total = int(
-              os.environ["MCP_EXPECTED_TOTAL_TESTS"]
-          )
-
-          assert report["module"] == os.environ[
-              "VALIDATION_MODULE"
-          ]
-
-          assert report["server_version"] == os.environ[
-              "MCP_SERVER_VERSION"
-          ]
-
-          assert report["expected"] == expected_total
-          assert report["executed"] == expected_total
-          assert report["passed"] == expected_total
-          assert report["failed"] == 0
-          assert report["skipped"] == 0
-          assert report["not_reported"] == 0
-
-          assert report["audit_outcome"] == "success"
-          assert report["status"] == "PASS"
-
-          assert report["production_deployment"] is False
-
-          suites = report["suites"]
-
-          assert len(suites) == 2
-
-          by_prefix = {
-              item["prefix"]: item
-              for item in suites
-          }
-
-          assert set(by_prefix) == {"HTTP", "MCP"}
-
-          for prefix, variable in [
-              ("HTTP", "MCP_EXPECTED_HTTP_TESTS"),
-              ("MCP", "MCP_EXPECTED_PROTOCOL_TESTS")
-          ]:
-
-              suite = by_prefix[prefix]
-
-              expected = int(os.environ[variable])
-
-              assert suite["expected"] == expected
-              assert suite["executed"] == expected
-              assert suite["passed"] == expected
-              assert suite["failed"] == 0
-              assert suite["skipped"] == 0
-              assert suite["not_reported"] == 0
-
-              assert suite["inventory_valid"] is True
-
-              assert suite["execution_outcome"] == "success"
-
-              assert suite["report_error"] is None
-
-              assert suite["status"] == "PASS"
-
-              assert len(suite["tests"]) == expected
-
-              assert all(
-                  item["status"] == "PASS"
-                  for item in suite["tests"]
-              )
-
-              print(
-                  f"PASS: {expected}/{expected} "
-                  f"{prefix} test evidence"
-              )
-
-          print("PASS: Unified 70-test evidence")
-          PY
-
-      # ======================================================
-      # 08. INDEPENDENT JUNIT VERIFICATION
-      # ======================================================
-
-      - name: Independently verify JUnit reports
-        id: junit_evidence
-        run: |
-          set -euo pipefail
-
-          python3 - <<'PY'
-          import os
-          import re
-          import json
-          import xml.etree.ElementTree as ET
-          from pathlib import Path
-
-          directory = (
-              Path(os.environ["RUNNER_TEMP"])
-              / "worknely-release-gate"
-              / "evidence"
-          )
-
-          unified = json.loads(
-              (
-                  directory
-                  / "worknely-unified-test-results.json"
-              ).read_text()
-          )
-
-          suites = {
-              item["prefix"]: item
-              for item in unified["suites"]
-          }
-
-          reports = [
-              (
-                  "HTTP",
-                  "worknely-http-tests.xml",
-                  int(os.environ["MCP_EXPECTED_HTTP_TESTS"])
-              ),
-              (
-                  "MCP",
-                  "worknely-mcp-protocol-tests.xml",
-                  int(os.environ["MCP_EXPECTED_PROTOCOL_TESTS"])
-              )
-          ]
-
-          total = 0
-
-          for prefix, filename, expected in reports:
-
-              root = ET.parse(
-                  directory / filename
-              ).getroot()
-
-              cases = list(root.iter("testcase"))
-
-              assert len(cases) == expected
-
-              identifiers = []
-              names = []
-
-              for case in cases:
-
-                  assert case.find("failure") is None
-                  assert case.find("error") is None
-                  assert case.find("skipped") is None
-
-                  name = case.attrib.get("name", "")
-
-                  match = re.search(
-                      rf"{prefix}-(\d{{2}}):",
-                      name
-                  )
-
-                  assert match is not None
-
-                  identifiers.append(match.group(1))
-                  names.append(name)
-
-                  print(f"PASS: {name}")
-
-              expected_ids = [
-                  f"{number:02d}"
-                  for number in range(1, expected + 1)
-              ]
-
-              assert sorted(identifiers) == expected_ids
-
-              json_names = [
-                  item["name"]
-                  for item in suites[prefix]["tests"]
-              ]
-
-              assert sorted(names) == sorted(json_names)
-
-              total += len(cases)
-
-          assert total == int(
-              os.environ["MCP_EXPECTED_TOTAL_TESTS"]
-          )
-
-          print(
-              f"PASS: {total} independently verified tests"
-          )
-          PY
-
-      # ======================================================
-      # 09. VERIFY AUDIT EVIDENCE
-      # ======================================================
-
-      - name: Verify dependency audit evidence
-        id: audit_evidence
-        run: |
-          set -euo pipefail
-
-          AUDIT="$RUNNER_TEMP/worknely-release-gate/evidence/worknely-mcp-audit.txt"
-
-          test -s "$AUDIT"
-
-          grep -Fq \
-            "No known vulnerabilities found" \
-            "$AUDIT"
-
-          echo "PASS: No known vulnerabilities reported"
-
-      # ======================================================
-      # 10. VERIFY EXACT SOURCE INTEGRITY
-      # ======================================================
-
-      - name: Verify validated source checksums
-        id: source_checksums
-        working-directory: supabase/functions/worknely-mcp
-        run: |
-          set -euo pipefail
-
-          python3 - <<'PY'
-          import hashlib
-          import os
-          import re
-          from pathlib import Path
-
-          manifest = (
-              Path(os.environ["RUNNER_TEMP"])
-              / "worknely-release-gate"
-              / "evidence"
-              / "worknely-lock.sha256"
-          )
-
-          expected_files = {
-              "index.ts",
-              "deno.lock",
-              "deno.json",
-              "package.json",
-              "http-security_test.ts",
-              "mcp-protocol_test.ts"
-          }
-
-          seen = set()
-
-          for line in manifest.read_text().splitlines():
-
-              match = re.fullmatch(
-                  r"([a-f0-9]{64}) [ *](.+)",
-                  line
-              )
-
-              assert match is not None
-
-              digest, filename = match.groups()
-
-              assert filename in expected_files
-              assert filename not in seen
-
-              path = Path(filename)
-
-              assert path.is_file()
-              assert not path.is_symlink()
-
-              actual = hashlib.sha256(
-                  path.read_bytes()
-              ).hexdigest()
-
-              assert actual == digest, (
-                  f"FAIL: Checksum mismatch: {filename}"
-              )
-
-              seen.add(filename)
-
-              print(f"PASS: SHA-256 {filename}")
-
-          assert seen == expected_files
-
-          print("PASS: Exact validated source integrity")
-          PY
-
-      # ======================================================
-      # 11. VERIFY CANDIDATE DIFF
-      # ======================================================
-
-      - name: Verify candidate against validated commit
-        id: candidate_diff
-        run: |
-          set -euo pipefail
+          git cat-file -e "${BASELINE_COMMIT}^{commit}"
 
           git diff --exit-code \
-            "$VALIDATED_COMMIT" \
-            "$GITHUB_SHA" \
-            -- \
-            "$MCP_DIR" \
-            "$VALIDATION_WORKFLOW"
+            "$BASELINE_COMMIT" HEAD -- "$MCP_DIR"
 
-          python3 - <<'PY'
-          import os
-          import subprocess
+          test -s "$MCP_DIR/index.ts"
+          test -s "$MCP_DIR/deno.json"
+          test -s "$MCP_DIR/deno.lock"
+          test -s "$MCP_DIR/package.json"
+          test -s "$MCP_DIR/http-security_test.ts"
+          test -s "$MCP_DIR/mcp-protocol_test.ts"
 
-          output = subprocess.check_output(
-              [
-                  "git",
-                  "diff",
-                  "--name-only",
-                  "-z",
-                  os.environ["VALIDATED_COMMIT"],
-                  os.environ["GITHUB_SHA"]
-              ]
-          )
+          mkdir -p "$RUNNER_TEMP/worknely-readiness-report"
 
-          changed = {
-              item.decode("utf-8")
-              for item in output.split(b"\0")
-              if item
-          }
+          sha256sum \
+            "$MCP_DIR/index.ts" \
+            "$MCP_DIR/deno.json" \
+            "$MCP_DIR/deno.lock" \
+            "$MCP_DIR/package.json" \
+            "$MCP_DIR/http-security_test.ts" \
+            "$MCP_DIR/mcp-protocol_test.ts" \
+            > "$RUNNER_TEMP/worknely-readiness-report/source.sha256"
 
-          allowed = {
-              ".github/workflows/worknely-mcp-protocol.yml"
-          }
-
-          unexpected = changed - allowed
-
-          if unexpected:
-
-              raise SystemExit(
-                  f"FAIL: Unexpected candidate changes: "
-                  f"{sorted(unexpected)}"
-              )
-
-          assert changed == allowed
-
-          print("PASS: Only release gate workflow changed")
-          print("PASS: Validated MCP source unchanged")
-          print("PASS: Validation workflow unchanged")
-          PY
+          echo "PASS: Validated MCP source unchanged"
 
       # ======================================================
-      # 12. VERIFY DEPENDENCY BASELINE
+      # 04. DENO RUNTIME
       # ======================================================
 
-      - name: Verify frozen dependency baseline
-        id: dependency_baseline
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+
+      - name: Verify Deno version
+        run: |
+          set -euo pipefail
+
+          deno --version
+
+          deno --version | grep -Fq "deno 2.9.8"
+
+      # ======================================================
+      # 05. FROZEN DEPENDENCY BASELINE
+      # ======================================================
+
+      - name: Verify frozen dependency configuration
         working-directory: supabase/functions/worknely-mcp
         run: |
           set -euo pipefail
@@ -777,25 +140,17 @@ jobs:
           python3 - <<'PY'
           import json
           import os
-          from pathlib import Path
 
-          package = json.loads(
-              Path("package.json").read_text()
-          )
+          with open("package.json") as f:
+              package = json.load(f)
 
-          config = json.loads(
-              Path("deno.json").read_text()
-          )
+          with open("deno.json") as f:
+              config = json.load(f)
 
-          lock = json.loads(
-              Path("deno.lock").read_text()
-          )
+          with open("deno.lock") as f:
+              lock = json.load(f)
 
           assert package["private"] is True
-
-          assert package["version"] == os.environ[
-              "MCP_PACKAGE_VERSION"
-          ]
 
           assert package["dependencies"][
               "@modelcontextprotocol/sdk"
@@ -806,130 +161,31 @@ jobs:
           ] == os.environ["HONO_NODE_VERSION"]
 
           assert config["nodeModulesDir"] == "auto"
-
           assert config["lock"]["path"] == "./deno.lock"
-
           assert config["lock"]["frozen"] is True
 
-          npm = lock.get("npm", {})
+          npm = lock["npm"]
 
-          assert npm
-
-          expected = {
-              "@modelcontextprotocol/sdk":
-                  os.environ["MCP_SDK_VERSION"],
-              "@hono/node-server":
-                  os.environ["HONO_NODE_VERSION"]
-          }
-
-          for name, version in expected.items():
+          for name, version in [
+              ("@modelcontextprotocol/sdk",
+               os.environ["MCP_SDK_VERSION"]),
+              ("@hono/node-server",
+               os.environ["HONO_NODE_VERSION"])
+          ]:
+              prefix = f"{name}@{version}"
 
               matches = [
-                  key
-                  for key in npm
-                  if key.startswith(name + "@")
+                  key for key in npm
+                  if key == prefix or
+                  key.startswith(prefix + "_")
               ]
 
-              assert matches
+              assert matches, f"Missing {prefix}"
 
-              for key in matches:
-
-                  resolved = key[
-                      len(name) + 1:
-                  ].split("_", 1)[0]
-
-                  assert resolved == version
-
-                  print(f"PASS: {key}")
-
-          source = Path("index.ts").read_text()
-
-          assert (
-              'version: "'
-              + os.environ["MCP_SERVER_VERSION"]
-              + '"'
-          ) in source
-
-          suite = Path(
-              "mcp-protocol_test.ts"
-          ).read_text()
-
-          assert (
-              "Protocol Test Suite Version: "
-              + os.environ["MCP_PROTOCOL_SUITE_VERSION"]
-          ) in suite
+              print("PASS:", ", ".join(matches))
 
           print("PASS: Frozen dependency baseline")
-
-          print(
-              "NOTICE: Package metadata version 0.1.2 "
-              "differs from server version 0.1.3"
-          )
-
-          print(
-              "NOTICE: Validated metadata preserved "
-              "without modification"
-          )
           PY
-
-      # ======================================================
-      # 13. PRIVILEGED ACCESS SOURCE CHECK
-      # ======================================================
-
-      - name: Verify foundation privilege boundaries
-        id: privilege_boundaries
-        run: |
-          set -euo pipefail
-
-          SOURCE="$MCP_DIR/index.ts"
-
-          for CONTROL in \
-            'accountAccess: false' \
-            'databaseAccess: false' \
-            'personalDataAccess: false' \
-            'persistentStorage: false' \
-            'readOnlyHint: true' \
-            'destructiveHint: false'
-          do
-
-            grep -Fq "$CONTROL" "$SOURCE"
-
-            echo "PASS: $CONTROL"
-
-          done
-
-          if grep -Eq \
-            'service_role|SUPABASE_SERVICE_ROLE_KEY|Deno\.env\.get|createClient\(' \
-            "$SOURCE"
-          then
-
-            echo "FAIL: Unexpected privileged access pattern"
-
-            exit 1
-
-          fi
-
-          echo "PASS: Static privilege boundary checks"
-
-      # ======================================================
-      # 14. FRESH FROZEN DEPENDENCY AUDIT
-      # ======================================================
-
-      - name: Setup pinned Deno runtime
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.9.8
-
-      - name: Run fresh release dependency audit
-        id: fresh_audit
-        working-directory: supabase/functions/worknely-mcp
-        run: |
-          set -euo pipefail
-
-          deno --version
-
-          deno --version \
-            | grep -Eq '^deno 2\.9\.8([[:space:]]|$)'
 
           deno cache \
             --config=deno.json \
@@ -939,351 +195,816 @@ jobs:
             http-security_test.ts \
             mcp-protocol_test.ts
 
-          deno audit \
-            --level=low \
-            2>&1 | tee \
-            "$RUNNER_TEMP/worknely-release-gate/reports/fresh-dependency-audit.txt"
+          deno check \
+            --config=deno.json \
+            --lock=deno.lock \
+            --frozen \
+            index.ts \
+            http-security_test.ts \
+            mcp-protocol_test.ts
 
-          grep -Fq \
-            "No known vulnerabilities found" \
-            "$RUNNER_TEMP/worknely-release-gate/reports/fresh-dependency-audit.txt"
-
-          git diff --exit-code -- .
-
-          echo "PASS: Fresh frozen dependency audit"
+          deno info --json index.ts \
+            > "$RUNNER_TEMP/worknely-readiness-report/dependencies.json"
 
       # ======================================================
-      # 15. LEGACY WORKFLOW INVENTORY
+      # 06. FRESH DEPENDENCY AUDIT
       # ======================================================
 
-      - name: Record legacy workflow release blockers
-        id: legacy_inventory
+      - name: Execute fresh dependency audit
+        id: dependency_audit
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          deno audit --level=low 2>&1 \
+            | tee "$RUNNER_TEMP/worknely-readiness-report/audit.txt"
+
+          echo "PASS: Fresh dependency audit"
+
+      # ======================================================
+      # 07. HTTP SECURITY REGRESSION TESTS
+      # ======================================================
+
+      - name: Execute 35 HTTP security tests
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --config=deno.json \
+            --lock=deno.lock \
+            --frozen \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --junit-path="$RUNNER_TEMP/worknely-readiness-report/http.xml" \
+            http-security_test.ts 2>&1 \
+            | tee "$RUNNER_TEMP/worknely-readiness-report/http.txt"
+
+      # ======================================================
+      # 08. MCP PROTOCOL REGRESSION TESTS
+      # ======================================================
+
+      - name: Execute 35 MCP protocol tests
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --config=deno.json \
+            --lock=deno.lock \
+            --frozen \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --junit-path="$RUNNER_TEMP/worknely-readiness-report/mcp.xml" \
+            mcp-protocol_test.ts 2>&1 \
+            | tee "$RUNNER_TEMP/worknely-readiness-report/mcp.txt"
+
+      # ======================================================
+      # 09. INDEPENDENT JUNIT VERIFICATION
+      # ======================================================
+
+      - name: Verify all 70 regression tests
+        id: regression_gate
         run: |
           set -euo pipefail
 
           python3 - <<'PY'
-          import json
           import os
-          from pathlib import Path
+          import re
+          import json
+          import pathlib
+          import xml.etree.ElementTree as ET
 
-          directory = Path(".github/workflows")
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / \
+              "worknely-readiness-report"
 
-          findings = []
+          total = 0
 
-          for path in sorted(directory.glob("*.y*ml")):
-
-              source = path.read_text(
-                  encoding="utf-8"
+          for prefix, filename in [
+              ("HTTP", "http.xml"),
+              ("MCP", "mcp.xml")
+          ]:
+              cases = ET.parse(root / filename).findall(
+                  ".//testcase"
               )
 
-              if (
-                  "/functions/v1/worknely-mcp" in source
-                  or "sdk@1.25.3" in source
-                  or "MCP_SDK_VERSION: '1.25.3'" in source
-                  or 'MCP_SDK_VERSION: "1.25.3"' in source
-              ):
+              assert len(cases) == 35
 
-                  findings.append({
-                      "workflow": str(path),
-                      "status": "REVIEW_REQUIRED"
-                  })
+              ids = []
 
-          result = {
-              "scope": "current security branch",
-              "legacy_protocol_workflow_replaced": True,
-              "findings": findings,
-              "default_branch_review_required": True,
-              "production_workflows_verified_disabled": False
-          }
+              for case in cases:
+                  match = re.search(
+                      rf"{prefix}-(\d{{2}}):",
+                      case.attrib.get("name", "")
+                  )
 
-          target = (
-              Path(os.environ["RUNNER_TEMP"])
-              / "worknely-release-gate"
-              / "reports"
-              / "legacy-workflow-inventory.json"
-          )
+                  assert match
+                  ids.append(int(match.group(1)))
 
-          target.write_text(
-              json.dumps(result, indent=2)
-          )
+                  for tag in ["failure", "error", "skipped"]:
+                      assert case.find(tag) is None
 
-          print(json.dumps(result, indent=2))
+              assert sorted(ids) == list(range(1, 36))
 
-          print(
-              "NOTICE: Legacy workflow remediation "
-              "required before production deployment"
-          )
-          PY
+              total += len(cases)
 
-      # ======================================================
-      # 16. FINAL WORKSPACE INTEGRITY
-      # ======================================================
+              print(f"PASS: {prefix} 35/35")
 
-      - name: Verify final candidate integrity
-        id: final_integrity
-        run: |
-          set -euo pipefail
-
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-
-          git diff --exit-code HEAD --
-
-          git diff --exit-code \
-            "$VALIDATED_COMMIT" \
-            "$GITHUB_SHA" \
-            -- \
-            "$MCP_DIR" \
-            "$VALIDATION_WORKFLOW"
-
-          echo "PASS: Final candidate integrity"
-
-      # ======================================================
-      # 17. GENERATE RELEASE CANDIDATE REPORT
-      # ======================================================
-
-      - name: Generate release candidate security report
-        id: candidate_report
-        if: always()
-        env:
-          RUN_OUTCOME: ${{ steps.validation_run.outcome }}
-          ARTIFACT_METADATA_OUTCOME: ${{ steps.artifact_metadata.outcome }}
-          ARTIFACT_DOWNLOAD_OUTCOME: ${{ steps.artifact_download.outcome }}
-          TEST_EVIDENCE_OUTCOME: ${{ steps.test_evidence.outcome }}
-          JUNIT_OUTCOME: ${{ steps.junit_evidence.outcome }}
-          AUDIT_EVIDENCE_OUTCOME: ${{ steps.audit_evidence.outcome }}
-          CHECKSUM_OUTCOME: ${{ steps.source_checksums.outcome }}
-          DIFF_OUTCOME: ${{ steps.candidate_diff.outcome }}
-          DEPENDENCY_OUTCOME: ${{ steps.dependency_baseline.outcome }}
-          PRIVILEGE_OUTCOME: ${{ steps.privilege_boundaries.outcome }}
-          FRESH_AUDIT_OUTCOME: ${{ steps.fresh_audit.outcome }}
-          LEGACY_OUTCOME: ${{ steps.legacy_inventory.outcome }}
-          INTEGRITY_OUTCOME: ${{ steps.final_integrity.outcome }}
-        run: |
-          set -euo pipefail
-
-          python3 - <<'PY'
-          import json
-          import os
-          from datetime import datetime, timezone
-          from pathlib import Path
-
-          required = [
-              "RUN_OUTCOME",
-              "ARTIFACT_METADATA_OUTCOME",
-              "ARTIFACT_DOWNLOAD_OUTCOME",
-              "TEST_EVIDENCE_OUTCOME",
-              "JUNIT_OUTCOME",
-              "AUDIT_EVIDENCE_OUTCOME",
-              "CHECKSUM_OUTCOME",
-              "DIFF_OUTCOME",
-              "DEPENDENCY_OUTCOME",
-              "PRIVILEGE_OUTCOME",
-              "FRESH_AUDIT_OUTCOME",
-              "LEGACY_OUTCOME",
-              "INTEGRITY_OUTCOME"
-          ]
-
-          checks = {
-              key: os.environ.get(key, "missing")
-              for key in required
-          }
-
-          passed = all(
-              value == "success"
-              for value in checks.values()
-          )
+          assert total == 70
 
           report = {
-              "product": "Worknely",
-              "module": os.environ["MCP_MODULE"],
-              "release_gate_version":
-                  os.environ["RELEASE_GATE_VERSION"],
-              "server_version":
-                  os.environ["MCP_SERVER_VERSION"],
-              "protocol_test_suite_version":
-                  os.environ["MCP_PROTOCOL_SUITE_VERSION"],
-              "repository":
-                  os.environ["GITHUB_REPOSITORY"],
-              "branch":
-                  os.environ["SECURITY_BRANCH"],
-              "validated_commit":
-                  os.environ["VALIDATED_COMMIT"],
-              "candidate_commit":
-                  os.environ["GITHUB_SHA"],
-              "validation_run_id":
-                  os.environ["VALIDATION_RUN_ID"],
-              "validation_job_id":
-                  os.environ["VALIDATION_JOB_ID"],
-              "validation_artifact_id":
-                  os.environ["VALIDATION_ARTIFACT_ID"],
-              "validation_artifact_sha256":
-                  os.environ["VALIDATION_ARTIFACT_SHA256"],
-              "release_gate_run_id":
-                  os.environ["GITHUB_RUN_ID"],
-              "generated_at":
-                  datetime.now(timezone.utc).isoformat(),
-              "checks": checks,
-              "candidate_evidence_status":
-                  "PASS" if passed else "FAIL",
-              "production_release_status": "BLOCKED",
-              "production_deployment_authorized": False,
-              "production_deployment_performed": False,
-              "supabase_runtime_verified": False,
-              "supabase_dependency_bundle_verified": False,
-              "production_authentication_verified": False,
-              "legacy_workflows_fully_disabled": False,
-              "manual_deployment_approval": False,
-              "remaining_release_requirements": [
-                  "Legacy workflow remediation",
-                  "Default branch workflow review",
-                  "Supabase runtime compatibility",
-                  "Supabase dependency bundle verification",
-                  "Authentication and rate limit review",
-                  "Rollback preparation",
-                  "Explicit deployment approval"
-              ]
+              "expected": 70,
+              "passed": total,
+              "failed": 0,
+              "skipped": 0,
+              "status": "PASS"
           }
 
-          directory = (
-              Path(os.environ["RUNNER_TEMP"])
-              / "worknely-release-gate"
-              / "reports"
+          (root / "regression.json").write_text(
+              json.dumps(report, indent=2)
           )
 
-          directory.mkdir(
-              parents=True,
-              exist_ok=True
-          )
-
-          target = (
-              directory
-              / "worknely-release-candidate.json"
-          )
-
-          target.write_text(
-              json.dumps(report, indent=2),
-              encoding="utf-8"
-          )
-
-          print(json.dumps(report, indent=2))
-
-          with open(
-              os.environ["GITHUB_OUTPUT"],
-              "a"
-          ) as output:
-
-              output.write(
-                  "candidate_status="
-                  + report["candidate_evidence_status"]
-                  + "\n"
-              )
-
-              output.write(
-                  "production_status=BLOCKED\n"
-              )
-
-          if not passed:
-
-              raise SystemExit(
-                  "FAIL: Release candidate evidence gate"
-              )
-
-          print("PASS: Release candidate evidence gate")
-
-          print("Production release: BLOCKED")
+          print("PASS: All 70 regression tests")
           PY
 
       # ======================================================
-      # 18. UPLOAD RELEASE EVIDENCE
+      # 10. SUPABASE CLI
       # ======================================================
 
-      - name: Upload release candidate security evidence
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: ${{ env.SUPABASE_CLI_VERSION }}
+
+      - name: Verify local CLI capabilities
+        run: |
+          set -euo pipefail
+
+          supabase --version
+
+          supabase --version \
+            | grep -Fq "$SUPABASE_CLI_VERSION"
+
+          docker version
+
+          supabase init --help
+
+          supabase start --help
+
+          supabase functions serve --help
+
+          supabase stop --help
+
+      # ======================================================
+      # 11. CREATE ISOLATED LOCAL PROJECT
+      # ======================================================
+
+      - name: Prepare temporary Supabase project
+        run: |
+          set -euo pipefail
+
+          unset SUPABASE_ACCESS_TOKEN
+          unset SUPABASE_DB_PASSWORD
+
+          LOCAL_ROOT="$RUNNER_TEMP/worknely-local-runtime"
+
+          mkdir -p "$LOCAL_ROOT"
+
+          cd "$LOCAL_ROOT"
+
+          supabase init
+
+          mkdir -p supabase/functions/worknely-mcp
+
+          for file in \
+            index.ts \
+            deno.json \
+            deno.lock \
+            package.json
+          do
+            cp \
+              "$GITHUB_WORKSPACE/$MCP_DIR/$file" \
+              "supabase/functions/worknely-mcp/$file"
+          done
+
+          cat >> supabase/config.toml <<'EOF'
+
+          [functions.worknely-mcp]
+          enabled = true
+          verify_jwt = false
+          entrypoint = "./functions/worknely-mcp/index.ts"
+          EOF
+
+          python3 - <<'PY'
+          import tomllib
+
+          with open("supabase/config.toml", "rb") as f:
+              config = tomllib.load(f)
+
+          function = config["functions"]["worknely-mcp"]
+
+          assert function["enabled"] is True
+
+          assert function["verify_jwt"] is False
+
+          assert function["entrypoint"] == \
+              "./functions/worknely-mcp/index.ts"
+
+          print("PASS: Local-only runtime configuration")
+          PY
+
+          echo "LOCAL_ROOT=$LOCAL_ROOT" >> "$GITHUB_ENV"
+
+          echo "PASS: Isolated local project prepared"
+
+      # ======================================================
+      # 12. START LOCAL SUPABASE
+      # ======================================================
+
+      - name: Start isolated Supabase runtime
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+
+          unset SUPABASE_ACCESS_TOKEN
+          unset SUPABASE_DB_PASSWORD
+
+          cd "$LOCAL_ROOT"
+
+          # Local Docker services only.
+          # No remote project link or deployment.
+
+          supabase start \
+            > "$RUNNER_TEMP/worknely-local-start.log" 2>&1
+
+          docker ps \
+            --format '{{.Names}} {{.Image}}' \
+            > "$RUNNER_TEMP/worknely-readiness-report/runtime-images.txt"
+
+          echo "PASS: Local Supabase runtime started"
+
+      # ======================================================
+      # 13. LOCAL EDGE FUNCTION STARTUP
+      # ======================================================
+
+      - name: Serve MCP function locally
+        run: |
+          set -euo pipefail
+
+          unset SUPABASE_ACCESS_TOKEN
+          unset SUPABASE_DB_PASSWORD
+
+          cd "$LOCAL_ROOT"
+
+          supabase functions serve worknely-mcp \
+            > "$RUNNER_TEMP/worknely-local-serve.log" 2>&1 &
+
+          echo "$!" > "$RUNNER_TEMP/worknely-serve.pid"
+
+          python3 - <<'PY'
+          import json
+          import time
+          import urllib.request
+          import urllib.error
+
+          url = (
+              "http://127.0.0.1:54321"
+              "/functions/v1/worknely-mcp"
+          )
+
+          body = json.dumps({
+              "jsonrpc": "2.0",
+              "id": 1,
+              "method": "ping"
+          }).encode()
+
+          for attempt in range(60):
+              try:
+                  request = urllib.request.Request(
+                      url,
+                      data=body,
+                      headers={
+                          "Content-Type": "application/json",
+                          "Accept":
+                              "application/json, text/event-stream"
+                      },
+                      method="POST"
+                  )
+
+                  with urllib.request.urlopen(
+                      request, timeout=5
+                  ) as response:
+                      data = json.loads(response.read())
+
+                      if response.status == 200 and \
+                              "result" in data:
+                          print("PASS: MCP local startup")
+                          break
+
+              except (
+                  OSError,
+                  ValueError,
+                  urllib.error.URLError
+              ):
+                  pass
+
+              time.sleep(2)
+
+          else:
+              raise SystemExit(
+                  "FAIL: Local MCP startup timeout"
+              )
+          PY
+
+      # ======================================================
+      # 14. LOCAL HTTP COMPATIBILITY TESTS
+      # ======================================================
+
+      - name: Execute local Edge Runtime smoke tests
+        id: runtime_smoke
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import json
+          import pathlib
+          import urllib.request
+          import urllib.error
+
+          URL = (
+              "http://127.0.0.1:54321"
+              "/functions/v1/worknely-mcp"
+          )
+
+          results = []
+
+          class NoRedirect(
+              urllib.request.HTTPRedirectHandler
+          ):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = urllib.request.build_opener(
+              urllib.request.ProxyHandler({}),
+              NoRedirect()
+          )
+
+          def check(name, condition):
+              passed = bool(condition)
+
+              results.append({
+                  "name": name,
+                  "status": "PASS" if passed else "FAIL"
+              })
+
+              print(
+                  ("PASS: " if passed else "FAIL: ") + name
+              )
+
+          def request(body=None, method="POST", headers=None):
+              merged = {
+                  "Content-Type": "application/json",
+                  "Accept":
+                      "application/json, text/event-stream",
+                  "MCP-Protocol-Version": "2025-11-25"
+              }
+
+              merged.update(headers or {})
+
+              if isinstance(body, dict):
+                  body = json.dumps(body).encode()
+
+              if isinstance(body, str):
+                  body = body.encode()
+
+              req = urllib.request.Request(
+                  URL,
+                  data=body,
+                  method=method,
+                  headers=merged
+              )
+
+              try:
+                  response = opener.open(req, timeout=20)
+              except urllib.error.HTTPError as error:
+                  response = error
+
+              with response:
+                  raw = response.read()
+                  status = response.status
+                  response_headers = response.headers
+
+              try:
+                  parsed = json.loads(raw)
+              except ValueError:
+                  parsed = {}
+
+              return status, response_headers, parsed, raw
+
+          def rpc(method, params=None, request_id=1):
+              return request({
+                  "jsonrpc": "2.0",
+                  "id": request_id,
+                  "method": method,
+                  "params": params or {}
+              })
+
+          # 01. Initialization
+
+          status, headers, data, raw = rpc(
+              "initialize",
+              {
+                  "protocolVersion": "2025-11-25",
+                  "capabilities": {},
+                  "clientInfo": {
+                      "name": "worknely-local-runtime-qa",
+                      "version": "1.0.0"
+                  }
+              }
+          )
+
+          check(
+              "EDGE-01 Initialize HTTP 200",
+              status == 200
+          )
+
+          result = data.get("result") or {}
+          server = result.get("serverInfo") or {}
+
+          check(
+              "EDGE-02 Server identity",
+              server.get("name") == "worknely-mcp"
+          )
+
+          check(
+              "EDGE-03 Server version",
+              server.get("version") ==
+                  os.environ["MCP_SERVER_VERSION"]
+          )
+
+          check(
+              "EDGE-04 Protocol negotiation",
+              result.get("protocolVersion") in [
+                  "2025-11-25",
+                  "2025-06-18",
+                  "2025-03-26"
+              ]
+          )
+
+          check(
+              "EDGE-05 Stateless transport",
+              headers.get("mcp-session-id") is None
+          )
+
+          # 02. Initialized notification
+
+          status, headers, data, raw = request({
+              "jsonrpc": "2.0",
+              "method": "notifications/initialized"
+          })
+
+          check(
+              "EDGE-06 Initialized notification",
+              status == 202 and not raw
+          )
+
+          # 03. Ping
+
+          status, headers, data, raw = rpc("ping")
+
+          check(
+              "EDGE-07 Ping",
+              status == 200 and
+              data.get("id") == 1 and
+              "result" in data
+          )
+
+          check(
+              "EDGE-08 Security headers",
+              headers.get("Cache-Control") == "no-store" and
+              headers.get("X-Content-Type-Options") == "nosniff" and
+              headers.get("Referrer-Policy") == "no-referrer" and
+              headers.get("X-Frame-Options") == "DENY"
+          )
+
+          # 04. Tool discovery
+
+          status, headers, data, raw = rpc("tools/list")
+
+          tools = (data.get("result") or {}).get("tools", [])
+
+          check(
+              "EDGE-09 Foundation tool discovery",
+              status == 200 and
+              len(tools) == 1 and
+              tools[0].get("name") ==
+                  "worknely_get_capabilities"
+          )
+
+          # 05. Tool execution
+
+          status, headers, data, raw = rpc(
+              "tools/call",
+              {
+                  "name": "worknely_get_capabilities",
+                  "arguments": {}
+              }
+          )
+
+          tool_result = data.get("result") or {}
+
+          check(
+              "EDGE-10 Foundation tool execution",
+              status == 200 and
+              not tool_result.get("isError") and
+              "error" not in data and
+              bool(tool_result.get("content"))
+          )
+
+          capabilities = {}
+
+          try:
+              capabilities = json.loads(
+                  tool_result["content"][0]["text"]
+              )
+          except (KeyError, IndexError, TypeError, ValueError):
+              pass
+
+          check(
+              "EDGE-11 Public capabilities identity",
+              capabilities.get("product") == "Worknely" and
+              capabilities.get("version") ==
+                  os.environ["MCP_SERVER_VERSION"]
+          )
+
+          security = capabilities.get("security") or {}
+
+          check(
+              "EDGE-12 Privilege boundary",
+              all(
+                  security.get(key) is False
+                  for key in [
+                      "accountAccess",
+                      "databaseAccess",
+                      "personalDataAccess",
+                      "persistentStorage"
+                  ]
+              )
+          )
+
+          # 06. HTTP boundaries
+
+          ping = {
+              "jsonrpc": "2.0",
+              "id": 1,
+              "method": "ping"
+          }
+
+          status, _, _, _ = request(
+              ping,
+              headers={"Origin": "https://example.invalid"}
+          )
+
+          check(
+              "EDGE-13 Untrusted origin",
+              status == 403
+          )
+
+          status, headers, _, _ = request(method="GET")
+
+          check(
+              "EDGE-14 GET method blocked",
+              status == 405 and
+              headers.get("Allow") == "POST"
+          )
+
+          status, _, _, _ = request(
+              "invalid",
+              headers={"Content-Type": "text/plain"}
+          )
+
+          check(
+              "EDGE-15 Unsupported content type",
+              status == 415
+          )
+
+          status, _, _, _ = request({
+              **ping,
+              "params": {"padding": "x" * 17000}
+          })
+
+          check(
+              "EDGE-16 Oversized request",
+              status == 413
+          )
+
+          status, _, data, _ = request('{"jsonrpc":')
+
+          check(
+              "EDGE-17 Malformed JSON",
+              status == 400 and
+              (data.get("error") or {}).get("code") == -32700
+          )
+
+          status, _, data, _ = request(
+              ping,
+              headers={"Origin": "https://chatgpt.com"}
+          )
+
+          check(
+              "EDGE-18 Trusted origin",
+              status == 200 and "result" in data
+          )
+
+          # 07. Final report
+
+          passed = sum(
+              item["status"] == "PASS"
+              for item in results
+          )
+
+          failed = len(results) - passed
+
+          report = {
+              "module": os.environ["MCP_MODULE"],
+              "serverVersion":
+                  os.environ["MCP_SERVER_VERSION"],
+              "environment": "local-supabase",
+              "expected": 18,
+              "passed": passed,
+              "failed": failed,
+              "productionAccess": False,
+              "productionDeployment": False,
+              "productionAuthorization": False,
+              "results": results
+          }
+
+          path = pathlib.Path(
+              os.environ["RUNNER_TEMP"]
+          ) / "worknely-readiness-report" / "edge-runtime.json"
+
+          path.write_text(json.dumps(report, indent=2))
+
+          assert len(results) == 18
+          assert passed == 18
+          assert failed == 0
+
+          print("PASS: Local Edge Runtime 18/18")
+          PY
+
+      # ======================================================
+      # 15. FINAL SOURCE INTEGRITY
+      # ======================================================
+
+      - name: Verify source integrity after runtime tests
+        id: integrity
+        if: always()
+        run: |
+          set -euo pipefail
+
+          sha256sum -c \
+            "$RUNNER_TEMP/worknely-readiness-report/source.sha256"
+
+          git diff --exit-code -- "$MCP_DIR"
+
+          if [ -n "${LOCAL_ROOT:-}" ]; then
+
+            for file in \
+              index.ts \
+              deno.json \
+              deno.lock \
+              package.json
+            do
+              cmp \
+                "$MCP_DIR/$file" \
+                "$LOCAL_ROOT/supabase/functions/worknely-mcp/$file"
+            done
+
+          fi
+
+          echo "PASS: Source integrity preserved"
+
+      # ======================================================
+      # 16. LOCAL RUNTIME CLEANUP
+      # ======================================================
+
+      - name: Stop temporary local runtime
+        if: always()
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+
+          unset SUPABASE_ACCESS_TOKEN
+          unset SUPABASE_DB_PASSWORD
+
+          if [ -f "$RUNNER_TEMP/worknely-serve.pid" ]; then
+
+            PID="$(cat "$RUNNER_TEMP/worknely-serve.pid")"
+
+            kill "$PID" 2>/dev/null || true
+
+          fi
+
+          if [ -n "${LOCAL_ROOT:-}" ] && \
+             [ -d "$LOCAL_ROOT" ]; then
+
+            cd "$LOCAL_ROOT"
+
+            supabase stop
+
+          fi
+
+          echo "PASS: Local cleanup completed"
+
+      # ======================================================
+      # 17. UPLOAD SAFE EVIDENCE
+      # ======================================================
+
+      - name: Upload production readiness evidence
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: worknely-mcp-release-security-gate
-          path: |
-            ${{ runner.temp }}/worknely-release-gate/reports/
-            ${{ runner.temp }}/worknely-release-gate/evidence/
+          name: worknely-mcp-runtime-readiness
+          path: ${{ runner.temp }}/worknely-readiness-report/
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: warn
 
       # ======================================================
-      # 19. ENFORCE CANDIDATE EVIDENCE GATE
+      # 18. RUNTIME COMPATIBILITY GATE
       # ======================================================
 
-      - name: Enforce release candidate evidence gate
-        id: release_gate
+      - name: Enforce runtime compatibility gate
+        id: readiness_gate
+        if: always()
         env:
-          CANDIDATE_STATUS: ${{ steps.candidate_report.outputs.candidate_status }}
-          PRODUCTION_STATUS: ${{ steps.candidate_report.outputs.production_status }}
+          AUDIT: ${{ steps.dependency_audit.outcome }}
+          REGRESSION: ${{ steps.regression_gate.outcome }}
+          RUNTIME: ${{ steps.runtime_smoke.outcome }}
+          INTEGRITY: ${{ steps.integrity.outcome }}
         run: |
           set -euo pipefail
 
-          test "$CANDIDATE_STATUS" = "PASS"
+          test "$AUDIT" = "success"
+          test "$REGRESSION" = "success"
+          test "$RUNTIME" = "success"
+          test "$INTEGRITY" = "success"
 
-          test "$PRODUCTION_STATUS" = "BLOCKED"
+          echo "PASS: Local runtime compatibility gate"
 
-          echo "PASS: Release candidate evidence verified"
-
-          echo "PASS: Production deployment remains blocked"
+          echo "Production authorization: NOT GRANTED"
 
           echo "Deployment: NOT PERFORMED"
 
       # ======================================================
-      # 20. RELEASE SECURITY SUMMARY
+      # 19. FINAL SUMMARY
       # ======================================================
 
-      - name: Release security gate summary
+      - name: Generate readiness summary
         if: always()
         env:
-          CANDIDATE_STATUS: ${{ steps.candidate_report.outputs.candidate_status }}
-          GATE_OUTCOME: ${{ steps.release_gate.outcome }}
-          JOB_STATUS: ${{ job.status }}
+          AUDIT: ${{ steps.dependency_audit.outcome }}
+          REGRESSION: ${{ steps.regression_gate.outcome }}
+          RUNTIME: ${{ steps.runtime_smoke.outcome }}
+          INTEGRITY: ${{ steps.integrity.outcome }}
+          GATE: ${{ steps.readiness_gate.outcome }}
         run: |
           {
-            echo "## Worknely MCP Release Security Gate"
+            echo "## Worknely MCP Runtime Readiness"
             echo ""
             echo "- Module: $MCP_MODULE"
-            echo "- Gate version: $RELEASE_GATE_VERSION"
-            echo "- Server version: $MCP_SERVER_VERSION"
-            echo "- Protocol suite: $MCP_PROTOCOL_SUITE_VERSION"
-            echo "- MCP SDK: $MCP_SDK_VERSION"
-            echo "- Hono Node Server: $HONO_NODE_VERSION"
+            echo "- Server: $MCP_SERVER_VERSION"
+            echo "- Branch: $GITHUB_REF"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Dependency audit: $AUDIT"
+            echo "- 70 regression tests: $REGRESSION"
+            echo "- 18 local runtime tests: $RUNTIME"
+            echo "- Source integrity: $INTEGRITY"
+            echo "- Runtime compatibility gate: $GATE"
             echo ""
-            echo "### Release Evidence"
+            echo "### Remaining release requirements"
             echo ""
-            echo "- Validated commit: $VALIDATED_COMMIT"
-            echo "- Candidate commit: $GITHUB_SHA"
-            echo "- Validation run: $VALIDATION_RUN_ID"
-            echo "- Validation job: $VALIDATION_JOB_ID"
-            echo "- Artifact ID: $VALIDATION_ARTIFACT_ID"
-            echo "- Required tests: $MCP_EXPECTED_TOTAL_TESTS"
-            echo "- Candidate evidence: ${CANDIDATE_STATUS:-FAIL}"
-            echo "- Gate outcome: $GATE_OUTCOME"
-            echo "- Job status: $JOB_STATUS"
-            echo ""
-            echo "### Production Release Status"
-            echo ""
-            echo "- Legacy workflow remediation: REQUIRED"
-            echo "- Default branch review: REQUIRED"
-            echo "- Supabase runtime verification: PENDING"
-            echo "- Supabase bundle verification: PENDING"
-            echo "- Authentication review: PENDING"
-            echo "- Rollback preparation: PENDING"
-            echo "- Manual deployment approval: NOT GRANTED"
-            echo "- Production release: BLOCKED"
-            echo "- Deployment: NOT PERFORMED"
-            echo "- ChatGPT integration: PENDING"
+            echo "- Hosted dependency parity: PENDING"
+            echo "- Authentication architecture: PENDING"
+            echo "- Rate limiting: PENDING"
+            echo "- Rollback verification: PENDING"
+            echo "- Legacy containment verification: PENDING"
+            echo "- Production authorization: NOT GRANTED"
+            echo "- Production deployment: NOT PERFORMED"
           } >> "$GITHUB_STEP_SUMMARY"
 
 # ============================================================
-# END - WORKNELY MCP RELEASE SECURITY GATE
-# Module 10.6.2.5.1.9
-# Release Gate Version: 1.0.0
-# Server Version: 0.1.3
-# Required Total Tests: 70
-# Candidate Evidence Verification: ENABLED
-# Production Authorization: DISABLED
+# END - WORKNELY MCP RUNTIME COMPATIBILITY
+# Module 10.6.2.5.1.9.2.2
+# Version: 1.0.0
 # Production Deployment: DISABLED
 # ============================================================
