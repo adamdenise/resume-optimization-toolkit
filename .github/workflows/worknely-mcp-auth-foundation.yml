@@ -1,0 +1,765 @@
+# ============================================================
+# WORKNELY MCP AUTHENTICATION FOUNDATION VALIDATION
+# Module: 10.6.2.5.1.9.2.3.2
+# Version: 1.0.0
+# Previous validated controls: 120
+# New configuration tests: 40
+# Production Deployment: BLOCKED
+# ============================================================
+
+name: Worknely MCP Authentication Foundation
+
+on:
+  push:
+    branches:
+      - security/mcp-authentication-foundation
+    paths:
+      - 'security/mcp-auth-foundation/**'
+      - '.github/workflows/worknely-mcp-auth-foundation.yml'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-mcp-auth-foundation-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  EXPECTED_BRANCH: security/mcp-authentication-foundation
+
+  BASELINE_COMMIT: d90899e89e27d5c32f660d7f91919d49e0592add
+
+  BASELINE_CONTROLS: '120'
+
+  EXPECTED_AUTH_TESTS: '40'
+
+  DENO_VERSION: '2.9.8'
+
+  AUTH_DIR: security/mcp-auth-foundation
+
+  AUTH_CONFIG_SHA: 511d9fe45507395de2139c3e89334c6c3b2a488d
+
+  AUTH_TEST_SHA: 0e0a72ecc0b00ccdbcaf5f6e62550b7b2548109a
+
+  REPORT_DIR: reports/worknely-auth-foundation
+
+jobs:
+
+  authentication-foundation:
+
+    name: Authentication Foundation Security Gate
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 15
+
+    steps:
+
+      # ======================================================
+      # 01. BRANCH SECURITY GUARD
+      # ======================================================
+
+      - name: Verify authorized security branch
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_REF" != "refs/heads/$EXPECTED_BRANCH" ]]; then
+            echo "::error::Unauthorized execution branch"
+            exit 1
+          fi
+
+          echo "PASS: Authorized authentication foundation branch"
+
+      # ======================================================
+      # 02. REPOSITORY CHECKOUT
+      # ======================================================
+
+      - name: Checkout authentication foundation
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # ======================================================
+      # 03. INITIALIZE EVIDENCE DIRECTORY
+      # ======================================================
+
+      - name: Initialize validation evidence
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$REPORT_DIR"
+
+          printf '%s\n' "$GITHUB_SHA" \
+            > "$REPORT_DIR/candidate-commit.txt"
+
+          printf '%s\n' "$BASELINE_COMMIT" \
+            > "$REPORT_DIR/baseline-commit.txt"
+
+          echo "PASS: Evidence directory initialized"
+
+      # ======================================================
+      # 04. VERIFY BASELINE ANCESTRY
+      # ======================================================
+
+      - name: Verify baseline commit ancestry
+        run: |
+          set -euo pipefail
+
+          git cat-file -e "${BASELINE_COMMIT}^{commit}"
+
+          git merge-base --is-ancestor \
+            "$BASELINE_COMMIT" HEAD
+
+          echo "PASS: Approved baseline ancestry"
+
+      # ======================================================
+      # 05. VERIFY CHANGE ALLOWLIST
+      # ======================================================
+
+      - name: Verify isolated authentication changes
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          baseline = os.environ["BASELINE_COMMIT"]
+          report = Path(os.environ["REPORT_DIR"])
+
+          allowed = {
+              "security/mcp-auth-foundation/auth-config.ts",
+              "security/mcp-auth-foundation/auth-config_test.ts",
+              ".github/workflows/worknely-mcp-auth-foundation.yml",
+          }
+
+          raw = subprocess.check_output([
+              "git",
+              "diff",
+              "--name-only",
+              "--no-renames",
+              "-z",
+              baseline,
+              "HEAD",
+          ])
+
+          changed = {
+              value.decode("utf-8")
+              for value in raw.split(b"\0")
+              if value
+          }
+
+          unexpected = changed - allowed
+          missing = allowed - changed
+
+          if unexpected:
+              raise SystemExit(
+                  f"Unauthorized changes: {sorted(unexpected)}"
+              )
+
+          if missing:
+              raise SystemExit(
+                  f"Missing foundation files: {sorted(missing)}"
+              )
+
+          for path in sorted(allowed):
+              status = subprocess.check_output([
+                  "git",
+                  "diff",
+                  "--name-status",
+                  "--no-renames",
+                  baseline,
+                  "HEAD",
+                  "--",
+                  path,
+              ], text=True).strip()
+
+              if status != f"A\t{path}":
+                  raise SystemExit(
+                      f"Expected new isolated file: {path}"
+                  )
+
+          (report / "changed-files.txt").write_text(
+              "\n".join(sorted(changed)) + "\n"
+          )
+
+          print("PASS: Exactly three authorized new files")
+          PY
+
+      # ======================================================
+      # 06. PRESERVE EXISTING MCP IMPLEMENTATION
+      # ======================================================
+
+      - name: Verify previous MCP baseline integrity
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          baseline = os.environ["BASELINE_COMMIT"]
+          report = Path(os.environ["REPORT_DIR"])
+
+          protected = [
+              "supabase/functions/worknely-mcp/index.ts",
+              "supabase/functions/worknely-mcp/package.json",
+              "supabase/functions/worknely-mcp/deno.json",
+              "supabase/functions/worknely-mcp/deno.lock",
+              "supabase/functions/worknely-mcp/http-security_test.ts",
+              "supabase/functions/worknely-mcp/mcp-protocol_test.ts",
+              ".github/workflows/worknely-mcp-validation.yml",
+              ".github/workflows/worknely-mcp-protocol.yml",
+              ".github/workflows/worknely-mcp-oauth-discovery.yml",
+          ]
+
+          evidence = []
+
+          for path in protected:
+              original = subprocess.check_output([
+                  "git", "rev-parse", f"{baseline}:{path}"
+              ], text=True).strip()
+
+              current = subprocess.check_output([
+                  "git", "rev-parse", f"HEAD:{path}"
+              ], text=True).strip()
+
+              if original != current:
+                  raise SystemExit(
+                      f"Baseline integrity failure: {path}"
+                  )
+
+              evidence.append(f"{current}  {path}")
+
+              print(f"PASS: Baseline preserved: {path}")
+
+          (report / "baseline-integrity.txt").write_text(
+              "\n".join(evidence) + "\n"
+          )
+
+          print("PASS: All protected baseline files unchanged")
+          PY
+
+      # ======================================================
+      # 07. VERIFY AUTHENTICATION SOURCE FILES
+      # ======================================================
+
+      - name: Verify authentication source integrity
+        run: |
+          set -euo pipefail
+
+          test -f "$AUTH_DIR/auth-config.ts"
+          test -f "$AUTH_DIR/auth-config_test.ts"
+
+          test ! -L "$AUTH_DIR/auth-config.ts"
+          test ! -L "$AUTH_DIR/auth-config_test.ts"
+
+          CONFIG_SHA="$(git hash-object "$AUTH_DIR/auth-config.ts")"
+
+          TEST_SHA="$(git hash-object "$AUTH_DIR/auth-config_test.ts")"
+
+          test "$CONFIG_SHA" = "$AUTH_CONFIG_SHA"
+          test "$TEST_SHA" = "$AUTH_TEST_SHA"
+
+          sha256sum \
+            "$AUTH_DIR/auth-config.ts" \
+            "$AUTH_DIR/auth-config_test.ts" \
+            > "$REPORT_DIR/auth-source.sha256"
+
+          echo "PASS: Authentication source matches approved files"
+
+      # ======================================================
+      # 08. STATIC SECURITY VALIDATION
+      # ======================================================
+
+      - name: Validate fail-closed security architecture
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          directory = Path(os.environ["AUTH_DIR"])
+
+          config = (
+              directory / "auth-config.ts"
+          ).read_text()
+
+          tests = (
+              directory / "auth-config_test.ts"
+          ).read_text()
+
+          required = [
+              'AUTH_FOUNDATION_VERSION = "1.0.0"',
+              '"10.6.2.5.1.9.2.3.2"',
+              'algorithm: "ES256"',
+              'curve: "P-256"',
+              'productionAuthorizationGranted: false',
+              'runtimeValidatorImplemented: false',
+              'protectedToolsEnabled: false',
+              'accountAccessEnabled: false',
+              'administrativeAccessEnabled: false',
+              'requireIssuer: true',
+              'requireAudience: true',
+              'requireExpiration: true',
+              'requireIssuedAt: true',
+              'requireSubject: true',
+              'requireClientId: true',
+              'rejectIdTokens: true',
+              'allowSymmetricAlgorithms: false',
+              'allowTokenPassthrough: false',
+              'allowUntrustedJwksUrls: false',
+              'AUTHENTICATION_NOT_IMPLEMENTED',
+              'tokenIssuanceEnabled: false',
+              'Object.freeze',
+              'Object.hasOwn',
+              'AuthConfigError',
+              'evaluateFoundationAccess',
+              'getSafeAuthStatus',
+          ]
+
+          for marker in required:
+              if marker not in config:
+                  raise SystemExit(
+                      f"Missing security marker: {marker}"
+                  )
+
+          prohibited = [
+              r"\bfetch\s*\(",
+              r"\bDeno\.serve\s*\(",
+              r"\bDeno\.Command\b",
+              r"\bDeno\.connect\s*\(",
+              r"\bcreateClient\s*\(",
+              r"\bimport\s*\(",
+              r"\beval\s*\(",
+              r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+          ]
+
+          for pattern in prohibited:
+              if re.search(pattern, config + "\n" + tests):
+                  raise SystemExit(
+                      f"Prohibited source pattern: {pattern}"
+                  )
+
+          if re.search(
+              r"(?m)^\s*import\b",
+              config
+          ):
+              raise SystemExit(
+                  "Authentication configuration must be dependency-free"
+              )
+
+          imports = re.findall(
+              r'\bfrom\s+["\']([^"\']+)["\']',
+              tests
+          )
+
+          if imports != [
+              "./auth-config.ts",
+              "./auth-config.ts"
+          ]:
+              raise SystemExit(
+                  "Unexpected test dependencies"
+              )
+
+          print("PASS: Required fail-closed controls")
+          print("PASS: No external module dependencies")
+          print("PASS: No prohibited runtime operations")
+          PY
+
+      # ======================================================
+      # 09. VERIFY EXACT TEST INVENTORY
+      # ======================================================
+
+      - name: Verify all 40 authentication test identifiers
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          source = (
+              Path(os.environ["AUTH_DIR"])
+              / "auth-config_test.ts"
+          ).read_text()
+
+          identifiers = re.findall(
+              r'Deno\.test\(\s*["\'](AUTH-CFG-\d{2})\b',
+              source
+          )
+
+          expected = [
+              f"AUTH-CFG-{number:02d}"
+              for number in range(1, 41)
+          ]
+
+          if identifiers != expected:
+              raise SystemExit(
+                  "Authentication test inventory mismatch"
+              )
+
+          declarations = re.findall(
+              r"\bDeno\.test\s*\(",
+              source
+          )
+
+          if len(declarations) != 40:
+              raise SystemExit(
+                  "Unexpected number of test declarations"
+              )
+
+          if re.search(
+              r"\b(?:ignore|only)\s*:\s*true",
+              source
+          ):
+              raise SystemExit(
+                  "Disabled or exclusive tests detected"
+              )
+
+          report = Path(os.environ["REPORT_DIR"])
+
+          (report / "test-inventory.txt").write_text(
+              "\n".join(identifiers) + "\n"
+          )
+
+          print("PASS: Exact AUTH-CFG-01 through AUTH-CFG-40 inventory")
+          PY
+
+      # ======================================================
+      # 10. INSTALL PINNED DENO RUNTIME
+      # ======================================================
+
+      - name: Install pinned Deno runtime
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+
+      # ======================================================
+      # 11. VERIFY RUNTIME VERSION
+      # ======================================================
+
+      - name: Verify Deno runtime version
+        run: |
+          set -euo pipefail
+
+          deno --version \
+            | tee "$REPORT_DIR/deno-version.txt"
+
+          ACTUAL_VERSION="$(deno --version | head -n 1 | awk '{print $2}')"
+
+          test "$ACTUAL_VERSION" = "$DENO_VERSION"
+
+          echo "PASS: Pinned Deno runtime verified"
+
+      # ======================================================
+      # 12. TYPESCRIPT VALIDATION
+      # ======================================================
+
+      - name: Validate authentication TypeScript
+        run: |
+          set -euo pipefail
+
+          deno check \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            "$AUTH_DIR/auth-config.ts" \
+            "$AUTH_DIR/auth-config_test.ts" \
+            2>&1 | tee "$REPORT_DIR/typescript-validation.log"
+
+          echo "PASS: Authentication TypeScript validation"
+
+      # ======================================================
+      # 13. EXECUTE ISOLATED SECURITY TESTS
+      # ======================================================
+
+      - name: Execute 40 authentication configuration tests
+        id: auth_tests
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --deny-read \
+            --deny-ffi \
+            --deny-sys \
+            --junit-path="$REPORT_DIR/auth-tests.xml" \
+            "$AUTH_DIR/auth-config_test.ts" \
+            2>&1 | tee "$REPORT_DIR/auth-tests.log"
+
+          echo "PASS: Authentication test execution"
+
+      # ======================================================
+      # 14. VERIFY JUNIT TEST RESULTS
+      # ======================================================
+
+      - name: Verify exact 40 of 40 passing tests
+        id: junit
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          import json
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report = Path(os.environ["REPORT_DIR"])
+
+          root = ET.parse(
+              report / "auth-tests.xml"
+          ).getroot()
+
+          cases = list(root.iter("testcase"))
+
+          expected = {
+              f"AUTH-CFG-{number:02d}"
+              for number in range(1, 41)
+          }
+
+          actual = []
+          failed = []
+          skipped = []
+
+          for case in cases:
+              name = case.attrib.get("name", "")
+
+              match = re.match(
+                  r"^(AUTH-CFG-\d{2})\b",
+                  name
+              )
+
+              if not match:
+                  raise SystemExit(
+                      f"Unexpected test case: {name}"
+                  )
+
+              identifier = match.group(1)
+              actual.append(identifier)
+
+              if (
+                  case.find("failure") is not None
+                  or case.find("error") is not None
+              ):
+                  failed.append(identifier)
+
+              if case.find("skipped") is not None:
+                  skipped.append(identifier)
+
+          if len(cases) != 40:
+              raise SystemExit(
+                  f"Expected 40 tests, received {len(cases)}"
+              )
+
+          if set(actual) != expected:
+              raise SystemExit(
+                  "Executed test identifiers do not match inventory"
+              )
+
+          if len(set(actual)) != len(actual):
+              raise SystemExit(
+                  "Duplicate executed tests"
+              )
+
+          if failed or skipped:
+              raise SystemExit(
+                  f"Failed: {failed}; skipped: {skipped}"
+              )
+
+          result = {
+              "expected": 40,
+              "executed": len(cases),
+              "passed": 40,
+              "failed": 0,
+              "skipped": 0,
+              "status": "PASS"
+          }
+
+          (report / "auth-test-results.json").write_text(
+              json.dumps(result, indent=2) + "\n"
+          )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("passed=40\n")
+
+          print("PASS: 40/40 authentication tests")
+          print("PASS: Zero failed tests")
+          print("PASS: Zero skipped tests")
+          PY
+
+      # ======================================================
+      # 15. FINAL SOURCE INTEGRITY
+      # ======================================================
+
+      - name: Verify final repository integrity
+        run: |
+          set -euo pipefail
+
+          sha256sum \
+            --check "$REPORT_DIR/auth-source.sha256"
+
+          git diff --exit-code HEAD --
+
+          git diff --cached --exit-code
+
+          echo "PASS: Authentication source unchanged"
+          echo "PASS: Existing repository files unchanged"
+
+      # ======================================================
+      # 16. GENERATE VALIDATION REPORT
+      # ======================================================
+
+      - name: Generate authentication foundation report
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import json
+          from pathlib import Path
+
+          directory = Path(os.environ["REPORT_DIR"])
+
+          tests = json.loads(
+              (directory / "auth-test-results.json").read_text()
+          )
+
+          if tests["passed"] != 40:
+              raise SystemExit(
+                  "Authentication validation incomplete"
+              )
+
+          report = {
+              "project": "Worknely",
+              "module": "10.6.2.5.1.9.2.3.2",
+              "version": "1.0.0",
+              "branch": os.environ["EXPECTED_BRANCH"],
+              "candidate_commit": os.environ["GITHUB_SHA"],
+              "baseline_commit": os.environ["BASELINE_COMMIT"],
+              "historical_baseline_controls": 120,
+              "baseline_rerun": False,
+              "baseline_source_integrity": "PASS",
+              "new_authentication_tests": 40,
+              "new_tests_passed": 40,
+              "new_tests_failed": 0,
+              "new_tests_skipped": 0,
+              "cumulative_validated_controls": 160,
+              "configuration_foundation": "PASS",
+              "runtime_jwt_validation": "NOT_IMPLEMENTED",
+              "protected_tools_enabled": False,
+              "account_access_enabled": False,
+              "administrative_access_enabled": False,
+              "token_issuance": "NOT_PERFORMED",
+              "supabase_requests": "NOT_PERFORMED",
+              "supabase_configuration_changes": "NOT_PERFORMED",
+              "production_deployment": "NOT_PERFORMED",
+              "production_authorization": "NOT_GRANTED"
+          }
+
+          (directory / "authentication-foundation-report.json").write_text(
+              json.dumps(report, indent=2) + "\n"
+          )
+
+          print(json.dumps(report, indent=2))
+          PY
+
+      # ======================================================
+      # 17. UPLOAD VALIDATION EVIDENCE
+      # ======================================================
+
+      - name: Upload authentication foundation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: worknely-mcp-auth-foundation-v1.0.0
+          path: reports/worknely-auth-foundation/
+          if-no-files-found: warn
+          retention-days: 7
+
+      # ======================================================
+      # 18. FINAL SECURITY GATE
+      # ======================================================
+
+      - name: Authentication Foundation Final Security Gate
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          TEST_OUTCOME: ${{ steps.auth_tests.outcome }}
+          JUNIT_OUTCOME: ${{ steps.junit.outcome }}
+          PASSED_TESTS: ${{ steps.junit.outputs.passed }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$JOB_STATUS" != "success" ]]; then
+            echo "::error::Authentication foundation validation failed"
+            exit 1
+          fi
+
+          test "$TEST_OUTCOME" = "success"
+          test "$JUNIT_OUTCOME" = "success"
+          test "$PASSED_TESTS" = "40"
+
+          test -f \
+            "$REPORT_DIR/authentication-foundation-report.json"
+
+          {
+            echo "# Worknely Authentication Foundation V1.0.0"
+            echo ""
+            echo "| Security control | Result |"
+            echo "|---|---|"
+            echo "| Historical baseline | 120/120 |"
+            echo "| Baseline source integrity | PASS |"
+            echo "| Historical baseline rerun | NOT PERFORMED |"
+            echo "| Authentication tests | 40/40 |"
+            echo "| Failed tests | 0 |"
+            echo "| Skipped tests | 0 |"
+            echo "| Cumulative validated controls | 160/160 |"
+            echo "| TypeScript validation | PASS |"
+            echo "| Configuration foundation | PASS |"
+            echo "| Runtime JWT validator | NOT IMPLEMENTED |"
+            echo "| Protected tools | DISABLED |"
+            echo "| Token issuance | NOT PERFORMED |"
+            echo "| Supabase changes | NONE |"
+            echo "| Production deployment | BLOCKED |"
+            echo "| Production authorization | NOT GRANTED |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "=============================================="
+          echo "WORKNELY AUTHENTICATION FOUNDATION V1.0.0"
+          echo "=============================================="
+          echo "Historical baseline: 120/120"
+          echo "Baseline integrity: PASS"
+          echo "New authentication tests: 40/40"
+          echo "Cumulative validated controls: 160/160"
+          echo "Authentication foundation: PASS"
+          echo "Production deployment: BLOCKED"
+          echo "=============================================="
+
+# ============================================================
+# END - WORKNELY AUTHENTICATION FOUNDATION VALIDATION
+# Version: 1.0.0
+# No token issuance.
+# No Supabase configuration changes.
+# No production deployment.
+# ============================================================
