@@ -1,0 +1,153 @@
+
+# ============================================================
+# WORKNELY MODULE 10.6.2.5.1.6
+# MCP Dependency Vulnerability Security Audit
+# Version: 0.1.2
+# Deployment: DISABLED
+# ============================================================
+
+name: Worknely MCP Dependency Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-mcp-dependency-audit
+  cancel-in-progress: false
+
+jobs:
+  dependency-audit:
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+
+      - name: Verify security branch
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REF" = \
+            "refs/heads/security/mcp-10.6.2.5.1.2"
+
+          echo "PASS: Security branch"
+
+      - name: Checkout Worknely
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+
+      - name: Verify frozen dependency configuration
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          test -s deno.lock
+
+          python3 - <<'PY'
+          import json
+
+          with open("deno.json") as f:
+              config = json.load(f)
+
+          assert config["lock"]["frozen"] is True
+
+          with open("deno.lock") as f:
+              lock = json.load(f)
+
+          npm = lock["npm"]
+
+          expected = {
+              "@modelcontextprotocol/sdk": "1.32.2",
+              "@hono/node-server": "2.1.8"
+          }
+
+          for package, version in expected.items():
+              matches = [
+                  key for key in npm
+                  if key.startswith(package + "@")
+              ]
+
+              assert matches, f"Missing {package}"
+
+              for key in matches:
+                  resolved = key[len(package) + 1:].split("_", 1)[0]
+                  assert resolved == version, key
+                  print(f"PASS: {key}")
+
+          print("PASS: Frozen dependency configuration")
+          PY
+
+          sha256sum deno.lock \
+            > "$RUNNER_TEMP/worknely-lock.sha256"
+
+      - name: Validate frozen dependencies
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          deno cache --frozen index.ts
+          deno check --frozen index.ts
+
+          echo "PASS: Frozen dependencies"
+
+      - name: Run dependency vulnerability audit
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          deno audit \
+            --lock=deno.lock \
+            --frozen \
+            --level=low \
+            2>&1 | tee "$RUNNER_TEMP/worknely-mcp-audit.txt"
+
+      - name: Verify lockfile integrity
+        if: always()
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          sha256sum -c "$RUNNER_TEMP/worknely-lock.sha256"
+
+          git diff --exit-code -- \
+            deno.lock deno.json package.json
+
+          echo "PASS: Dependency integrity"
+
+      - name: Upload audit report
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-mcp-security-audit
+          path: |
+            ${{ runner.temp }}/worknely-mcp-audit.txt
+            ${{ runner.temp }}/worknely-lock.sha256
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Security audit summary
+        if: always()
+        run: |
+          {
+            echo "## Worknely MCP Security Audit"
+            echo ""
+            echo "- Module: 10.6.2.5.1.6"
+            echo "- SDK: 1.32.2"
+            echo "- Hono Node Server: 2.1.8"
+            echo "- Job status: ${{ job.status }}"
+            echo "- Deployment: NOT PERFORMED"
+          } >> "$GITHUB_STEP_SUMMARY"
