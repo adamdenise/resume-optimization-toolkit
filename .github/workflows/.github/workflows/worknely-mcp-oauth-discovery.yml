@@ -1,0 +1,1351 @@
+
+# ============================================================
+# WORKNELY MCP OAUTH DISCOVERY & JWKS COMPATIBILITY VALIDATION
+# Module: 10.6.2.5.1.9.2.3.1.2
+# Version: 1.0.0
+# Architecture: Read-Only OAuth Provider Audit
+# Baseline: 88/88 previously validated tests
+# Production Deployment: BLOCKED
+# ============================================================
+
+name: Worknely MCP OAuth Discovery
+
+on:
+  push:
+    branches:
+      - security/mcp-production-readiness
+    paths:
+      - ".github/workflows/worknely-mcp-oauth-discovery.yml"
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-mcp-oauth-discovery
+  cancel-in-progress: false
+
+jobs:
+  oauth-discovery:
+    name: OAuth Discovery and JWKS Compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    env:
+      MODULE: "10.6.2.5.1.9.2.3.1.2"
+      WORKFLOW_VERSION: "1.0.0"
+      APPROVED_BRANCH: "security/mcp-production-readiness"
+      BASELINE_COMMIT: "1c80ded308e852dcb3edddb5fd715b5571fb146e"
+      BASELINE_TESTS: "88"
+      MCP_DIR: "supabase/functions/worknely-mcp"
+      PROJECT_URL: "https://xuyronnwsokfadnekeir.supabase.co"
+      EXPECTED_KID: "e1713a9a-5c11-4607-92d3-f649097789df"
+      EXPECTED_ALGORITHM: "ES256"
+      EXPECTED_CURVE: "P-256"
+      REPORT_DIR: "oauth-discovery-report"
+      NO_COLOR: "1"
+
+    steps:
+
+      # ======================================================
+      # 01. EXECUTION GUARD
+      # ======================================================
+
+      - name: Verify approved execution context
+        id: guard
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "$GITHUB_REF" != "refs/heads/$APPROVED_BRANCH" ]; then
+            echo "FAIL: Unauthorized branch"
+            exit 1
+          fi
+
+          case "$GITHUB_EVENT_NAME" in
+            push|workflow_dispatch)
+              echo "PASS: Approved execution event"
+              ;;
+            *)
+              echo "FAIL: Unauthorized execution event"
+              exit 1
+              ;;
+          esac
+
+          echo "PASS: Approved security branch"
+          echo "MODE: READ_ONLY"
+          echo "TOKEN_ISSUANCE: FORBIDDEN"
+          echo "CLIENT_REGISTRATION: FORBIDDEN"
+          echo "DATABASE_CHANGES: FORBIDDEN"
+          echo "DEPLOYMENT: FORBIDDEN"
+
+      # ======================================================
+      # 02. CHECKOUT
+      # ======================================================
+
+      - name: Checkout approved repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # ======================================================
+      # 03. BASELINE INTEGRITY
+      # ======================================================
+
+      - name: Verify immutable MCP baseline
+        id: baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$REPORT_DIR"
+
+          git cat-file -e "$BASELINE_COMMIT^{commit}"
+
+          git diff --exit-code \
+            "$BASELINE_COMMIT" HEAD -- "$MCP_DIR"
+
+          python3 <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          directory = os.environ["MCP_DIR"]
+          report = pathlib.Path(os.environ["REPORT_DIR"])
+
+          expected = {
+              "index.ts":
+                  "54a6049009731cc9b429b3f0eee47c627d31ac72",
+              "deno.json":
+                  "11badb0c829ba279efc9ad01bbcb0177be3a5c15",
+              "deno.lock":
+                  "71cb161ca67d444040d71dd274c8176404c9f021",
+              "package.json":
+                  "1c5759e1ac09d51e1d30a171665b360766c858ab",
+              "http-security_test.ts":
+                  "90292e07c3ead58aa5c6e8c748fdf63b1d22d089",
+              "mcp-protocol_test.ts":
+                  "865cf8190f5276a9649b5eda4cef66ad5ac7c472",
+          }
+
+          results = []
+
+          for filename, expected_sha in expected.items():
+              path = f"{directory}/{filename}"
+
+              actual = subprocess.check_output(
+                  ["git", "hash-object", path],
+                  text=True,
+              ).strip()
+
+              passed = actual == expected_sha
+
+              results.append({
+                  "file": filename,
+                  "expected_sha": expected_sha,
+                  "actual_sha": actual,
+                  "passed": passed,
+              })
+
+              print(
+                  f"{'PASS' if passed else 'FAIL'}: {filename}"
+              )
+
+          workflow_path = (
+              ".github/workflows/"
+              "worknely-mcp-protocol.yml"
+          )
+
+          workflow_sha = subprocess.check_output(
+              ["git", "hash-object", workflow_path],
+              text=True,
+          ).strip()
+
+          workflow_ok = (
+              workflow_sha ==
+              "f8f66ce4969f3934a89f395a7a733b2e46a23890"
+          )
+
+          passed = (
+              all(item["passed"] for item in results)
+              and workflow_ok
+          )
+
+          evidence = {
+              "baseline_commit": os.environ["BASELINE_COMMIT"],
+              "previously_validated_tests": 88,
+              "tests_rerun": False,
+              "files": results,
+              "readiness_workflow_sha": workflow_sha,
+              "readiness_workflow_unchanged": workflow_ok,
+              "passed": passed,
+          }
+
+          (report / "baseline-integrity.json").write_text(
+              json.dumps(evidence, indent=2),
+              encoding="utf-8",
+          )
+
+          if not passed:
+              raise SystemExit("FAIL: Baseline integrity")
+
+          print("PASS: All six MCP files unchanged")
+          print("PASS: Production Readiness V1.0.2 unchanged")
+          print("PASS: Previous 88-test baseline preserved")
+          PY
+
+          sha256sum \
+            "$MCP_DIR/index.ts" \
+            "$MCP_DIR/deno.json" \
+            "$MCP_DIR/deno.lock" \
+            "$MCP_DIR/package.json" \
+            "$MCP_DIR/http-security_test.ts" \
+            "$MCP_DIR/mcp-protocol_test.ts" \
+            ".github/workflows/worknely-mcp-protocol.yml" \
+            > "$REPORT_DIR/baseline.sha256"
+
+      # ======================================================
+      # 04. READ-ONLY HTTP DISCOVERY
+      # ======================================================
+
+      - name: Fetch public OAuth metadata and JWKS
+        id: discovery
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import json
+          import os
+          import pathlib
+          import ssl
+          import urllib.request
+          import urllib.error
+          from urllib.parse import urlsplit
+
+          report = pathlib.Path(os.environ["REPORT_DIR"])
+          base = os.environ["PROJECT_URL"]
+
+          allowed_host = (
+              "xuyronnwsokfadnekeir.supabase.co"
+          )
+
+          parsed_base = urlsplit(base)
+
+          if (
+              parsed_base.scheme != "https"
+              or parsed_base.hostname != allowed_host
+              or parsed_base.netloc != allowed_host
+              or parsed_base.path
+              or parsed_base.query
+              or parsed_base.fragment
+          ):
+              raise SystemExit("FAIL: Invalid project URL")
+
+          endpoints = {
+              "oauth_metadata": (
+                  base +
+                  "/.well-known/oauth-authorization-server/auth/v1"
+              ),
+              "oidc_metadata": (
+                  base +
+                  "/auth/v1/.well-known/openid-configuration"
+              ),
+              "jwks": (
+                  base +
+                  "/auth/v1/.well-known/jwks.json"
+              ),
+          }
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(
+                  self, req, fp, code, msg, headers, newurl
+              ):
+                  return None
+
+          opener = urllib.request.build_opener(
+              urllib.request.ProxyHandler({}),
+              NoRedirect(),
+              urllib.request.HTTPSHandler(
+                  context=ssl.create_default_context()
+              ),
+          )
+
+          def unique_object(pairs):
+              result = {}
+
+              for key, value in pairs:
+                  if key in result:
+                      raise ValueError("Duplicate JSON key")
+                  result[key] = value
+
+              return result
+
+          def reject_constant(value):
+              raise ValueError("Non-standard JSON constant")
+
+          results = {}
+
+          for name, url in endpoints.items():
+
+              entry = {
+                  "method": "GET",
+                  "url": url,
+                  "status": None,
+                  "success": False,
+              }
+
+              try:
+                  request = urllib.request.Request(
+                      url,
+                      method="GET",
+                      headers={
+                          "Accept": "application/json",
+                          "Accept-Encoding": "identity",
+                          "User-Agent": (
+                              "Worknely-OAuth-Audit/1.0.0"
+                          ),
+                      },
+                  )
+
+                  with opener.open(
+                      request, timeout=15
+                  ) as response:
+
+                      entry["status"] = response.status
+
+                      if response.status != 200:
+                          raise ValueError("Unexpected status")
+
+                      content_type = (
+                          response.headers.get_content_type()
+                      )
+
+                      if content_type not in {
+                          "application/json",
+                          "application/jwk-set+json",
+                      }:
+                          raise ValueError("Invalid content type")
+
+                      if response.headers.get(
+                          "Content-Encoding", "identity"
+                      ).lower() != "identity":
+                          raise ValueError("Unexpected encoding")
+
+                      body = response.read(262145)
+
+                      if len(body) > 262144:
+                          raise ValueError("Response too large")
+
+                      document = json.loads(
+                          body.decode("utf-8", errors="strict"),
+                          object_pairs_hook=unique_object,
+                          parse_constant=reject_constant,
+                      )
+
+                      if not isinstance(document, dict):
+                          raise ValueError("Invalid JSON object")
+
+                      if name == "jwks":
+                          keys = document.get("keys")
+
+                          if not isinstance(keys, list):
+                              raise ValueError("Invalid JWKS")
+
+                          private_fields = {
+                              "d", "p", "q", "dp", "dq",
+                              "qi", "oth", "k",
+                          }
+
+                          for key in keys:
+                              if not isinstance(key, dict):
+                                  raise ValueError(
+                                      "Invalid JWK object"
+                                  )
+
+                              if private_fields.intersection(key):
+                                  raise ValueError(
+                                      "Unexpected private key material"
+                                  )
+
+                          safe_fields = {
+                              "kid", "kty", "alg", "use",
+                              "crv", "x", "y", "n", "e",
+                              "key_ops",
+                          }
+
+                          safe_document = {
+                              "keys": [
+                                  {
+                                      field: value
+                                      for field, value in key.items()
+                                      if field in safe_fields
+                                  }
+                                  for key in keys
+                              ]
+                          }
+
+                      else:
+                          safe_fields = {
+                              "issuer",
+                              "authorization_endpoint",
+                              "token_endpoint",
+                              "jwks_uri",
+                              "registration_endpoint",
+                              "revocation_endpoint",
+                              "response_types_supported",
+                              "grant_types_supported",
+                              "scopes_supported",
+                              "code_challenge_methods_supported",
+                              "token_endpoint_auth_methods_supported",
+                              "client_id_metadata_document_supported",
+                              "authorization_response_iss_parameter_supported",
+                              "resource_indicators_supported",
+                              "id_token_signing_alg_values_supported",
+                          }
+
+                          safe_document = {
+                              field: value
+                              for field, value in document.items()
+                              if field in safe_fields
+                          }
+
+                      (report / f"{name}.json").write_text(
+                          json.dumps(safe_document, indent=2),
+                          encoding="utf-8",
+                      )
+
+                      entry["success"] = True
+                      entry["content_type"] = content_type
+                      entry["response_bytes"] = len(body)
+
+              except urllib.error.HTTPError as error:
+                  entry["status"] = error.code
+                  entry["error_type"] = "HTTPError"
+
+              except Exception as error:
+                  entry["error_type"] = type(error).__name__
+
+              results[name] = entry
+
+              print(
+                  f"{'PASS' if entry['success'] else 'FAIL'}: "
+                  f"{name} HTTP {entry['status']}"
+              )
+
+          (report / "http-discovery.json").write_text(
+              json.dumps(results, indent=2),
+              encoding="utf-8",
+          )
+
+          if not all(
+              entry["success"] for entry in results.values()
+          ):
+              raise SystemExit(
+                  "FAIL: One or more discovery endpoints unavailable"
+              )
+
+          print("PASS: All three public metadata endpoints")
+          print("PASS: GET requests only")
+          print("PASS: TLS certificate verification enabled")
+          print("PASS: Redirect following disabled")
+          print("PASS: No credentials transmitted")
+          PY
+
+      # ======================================================
+      # 05. AUTHORIZATION SERVER METADATA
+      # ======================================================
+
+      - name: Validate OAuth and OIDC metadata
+        id: metadata
+        if: ${{ always() && steps.baseline.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import json
+          import os
+          import pathlib
+
+          report = pathlib.Path(os.environ["REPORT_DIR"])
+          base = os.environ["PROJECT_URL"]
+          issuer = base + "/auth/v1"
+
+          def load(name):
+              path = report / f"{name}.json"
+
+              if not path.is_file():
+                  return {}
+
+              return json.loads(
+                  path.read_text(encoding="utf-8")
+              )
+
+          oauth = load("oauth_metadata")
+          oidc = load("oidc_metadata")
+
+          checks = []
+
+          def check(identifier, condition, description):
+              passed = bool(condition)
+
+              checks.append({
+                  "id": identifier,
+                  "description": description,
+                  "passed": passed,
+              })
+
+              print(
+                  f"{'PASS' if passed else 'FAIL'}: "
+                  f"{identifier} {description}"
+              )
+
+          def contains(document, field, value):
+              values = document.get(field)
+              return (
+                  isinstance(values, list)
+                  and value in values
+              )
+
+          check(
+              "META-01",
+              oauth.get("issuer") == issuer,
+              "OAuth issuer exact match",
+          )
+
+          check(
+              "META-02",
+              oidc.get("issuer") == issuer,
+              "OIDC issuer exact match",
+          )
+
+          check(
+              "META-03",
+              oauth.get("authorization_endpoint") ==
+              issuer + "/oauth/authorize",
+              "Authorization endpoint exact match",
+          )
+
+          check(
+              "META-04",
+              oauth.get("token_endpoint") ==
+              issuer + "/oauth/token",
+              "Token endpoint exact match",
+          )
+
+          check(
+              "META-05",
+              oauth.get("jwks_uri") ==
+              issuer + "/.well-known/jwks.json",
+              "OAuth JWKS URI exact match",
+          )
+
+          check(
+              "META-06",
+              oidc.get("jwks_uri") ==
+              issuer + "/.well-known/jwks.json",
+              "OIDC JWKS URI exact match",
+          )
+
+          check(
+              "META-07",
+              contains(
+                  oauth,
+                  "response_types_supported",
+                  "code",
+              ),
+              "Authorization code response advertised",
+          )
+
+          check(
+              "META-08",
+              contains(
+                  oauth,
+                  "grant_types_supported",
+                  "authorization_code",
+              ),
+              "Authorization code grant advertised",
+          )
+
+          check(
+              "META-09",
+              contains(
+                  oauth,
+                  "grant_types_supported",
+                  "refresh_token",
+              ),
+              "Refresh token grant advertised",
+          )
+
+          check(
+              "META-10",
+              contains(
+                  oauth,
+                  "code_challenge_methods_supported",
+                  "S256",
+              ),
+              "PKCE S256 advertised",
+          )
+
+          check(
+              "META-11",
+              not contains(
+                  oauth,
+                  "response_types_supported",
+                  "token",
+              ),
+              "Implicit token response not advertised",
+          )
+
+          check(
+              "META-12",
+              not contains(
+                  oauth,
+                  "grant_types_supported",
+                  "password",
+              ),
+              "Password grant not advertised",
+          )
+
+          check(
+              "META-13",
+              isinstance(
+                  oauth.get(
+                      "token_endpoint_auth_methods_supported"
+                  ),
+                  list,
+              )
+              and bool(
+                  {
+                      "none",
+                      "client_secret_basic",
+                      "client_secret_post",
+                      "private_key_jwt",
+                  }.intersection(
+                      value for value in oauth.get(
+                          "token_endpoint_auth_methods_supported",
+                          [],
+                      )
+                      if isinstance(value, str)
+                  )
+              ),
+              "Recognized client authentication advertised",
+          )
+
+          check(
+              "META-14",
+              contains(
+                  oidc,
+                  "id_token_signing_alg_values_supported",
+                  "ES256",
+              ),
+              "ES256 OIDC signing advertised",
+          )
+
+          check(
+              "META-15",
+              oidc.get("authorization_endpoint") ==
+              oauth.get("authorization_endpoint")
+              and bool(oauth.get("authorization_endpoint")),
+              "OAuth and OIDC authorization consistency",
+          )
+
+          check(
+              "META-16",
+              oidc.get("token_endpoint") ==
+              oauth.get("token_endpoint")
+              and bool(oauth.get("token_endpoint")),
+              "OAuth and OIDC token endpoint consistency",
+          )
+
+          passed = sum(
+              item["passed"] for item in checks
+          )
+
+          result = {
+              "expected": 16,
+              "executed": len(checks),
+              "passed": passed,
+              "failed": len(checks) - passed,
+              "checks": checks,
+          }
+
+          (report / "metadata-validation.json").write_text(
+              json.dumps(result, indent=2),
+              encoding="utf-8",
+          )
+
+          print(f"METADATA: {passed}/16")
+
+          if passed != 16:
+              raise SystemExit(
+                  "FAIL: Metadata acceptance policy"
+              )
+          PY
+
+      # ======================================================
+      # 06. JWKS STRUCTURAL VALIDATION
+      # ======================================================
+
+      - name: Validate ES256 public signing key
+        id: jwks
+        if: ${{ always() && steps.baseline.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+
+          report = pathlib.Path(os.environ["REPORT_DIR"])
+          expected_kid = os.environ["EXPECTED_KID"]
+
+          path = report / "jwks.json"
+
+          document = (
+              json.loads(path.read_text(encoding="utf-8"))
+              if path.is_file()
+              else {}
+          )
+
+          keys = document.get("keys", [])
+
+          if not isinstance(keys, list):
+              keys = []
+
+          keys = [
+              key for key in keys
+              if isinstance(key, dict)
+          ]
+
+          matches = [
+              key for key in keys
+              if key.get("kid") == expected_kid
+          ]
+
+          selected = (
+              matches[0] if len(matches) == 1 else {}
+          )
+
+          checks = []
+
+          def check(identifier, condition, description):
+              passed = bool(condition)
+
+              checks.append({
+                  "id": identifier,
+                  "description": description,
+                  "passed": passed,
+              })
+
+              print(
+                  f"{'PASS' if passed else 'FAIL'}: "
+                  f"{identifier} {description}"
+              )
+
+          def coordinate(value):
+              if not isinstance(value, str):
+                  return None
+
+              if not re.fullmatch(
+                  r"[A-Za-z0-9_-]{43}", value
+              ):
+                  return None
+
+              try:
+                  raw = base64.urlsafe_b64decode(
+                      value + "="
+                  )
+
+                  canonical = (
+                      base64.urlsafe_b64encode(raw)
+                      .decode("ascii")
+                      .rstrip("=")
+                  )
+
+                  if len(raw) != 32 or canonical != value:
+                      return None
+
+                  return int.from_bytes(raw, "big")
+
+              except Exception:
+                  return None
+
+          x = coordinate(selected.get("x"))
+          y = coordinate(selected.get("y"))
+
+          # NIST P-256 curve parameters.
+          p = int(
+              "FFFFFFFF000000010000000000000000"
+              "00000000FFFFFFFFFFFFFFFFFFFFFFFF",
+              16,
+          )
+
+          b = int(
+              "5AC635D8AA3A93E7B3EBBD55769886BC"
+              "651D06B0CC53B0F63BCE3C3E27D2604B",
+              16,
+          )
+
+          valid_point = (
+              x is not None
+              and y is not None
+              and 0 <= x < p
+              and 0 <= y < p
+              and (
+                  pow(y, 2, p) -
+                  (pow(x, 3, p) - 3*x + b)
+              ) % p == 0
+          )
+
+          kids = [
+              key.get("kid") for key in keys
+          ]
+
+          valid_kids = all(
+              isinstance(kid, str) and bool(kid)
+              for kid in kids
+          )
+
+          check(
+              "JWKS-01",
+              bool(keys),
+              "Public key set available",
+          )
+
+          check(
+              "JWKS-02",
+              len(matches) == 1,
+              "Expected signing key ID found exactly once",
+          )
+
+          check(
+              "JWKS-03",
+              selected.get("kty") == "EC",
+              "Elliptic curve key type",
+          )
+
+          check(
+              "JWKS-04",
+              selected.get("alg") ==
+              os.environ["EXPECTED_ALGORITHM"],
+              "ES256 algorithm",
+          )
+
+          check(
+              "JWKS-05",
+              selected.get("crv") ==
+              os.environ["EXPECTED_CURVE"],
+              "P-256 curve",
+          )
+
+          check(
+              "JWKS-06",
+              bool(selected)
+              and selected.get("use", "sig") == "sig",
+              "Signature key usage",
+          )
+
+          check(
+              "JWKS-07",
+              x is not None,
+              "Canonical 32-byte X coordinate",
+          )
+
+          check(
+              "JWKS-08",
+              y is not None,
+              "Canonical 32-byte Y coordinate",
+          )
+
+          check(
+              "JWKS-09",
+              valid_point,
+              "Public point belongs to P-256 curve",
+          )
+
+          check(
+              "JWKS-10",
+              bool(keys)
+              and valid_kids
+              and len(kids) == len(set(kids)),
+              "Unique non-empty key identifiers",
+          )
+
+          check(
+              "JWKS-11",
+              bool(keys)
+              and all(
+                  key.get("kty") != "oct"
+                  for key in keys
+              ),
+              "No symmetric keys published",
+          )
+
+          operations = selected.get("key_ops")
+
+          check(
+              "JWKS-12",
+              bool(selected)
+              and (
+                  operations is None
+                  or (
+                      isinstance(operations, list)
+                      and set(
+                          str(item) for item in operations
+                      ) == {"verify"}
+                  )
+              ),
+              "Verification-only key operations",
+          )
+
+          thumbprint = None
+
+          if valid_point and selected.get("kty") == "EC":
+              canonical = json.dumps(
+                  {
+                      "crv": selected["crv"],
+                      "kty": selected["kty"],
+                      "x": selected["x"],
+                      "y": selected["y"],
+                  },
+                  sort_keys=True,
+                  separators=(",", ":"),
+              ).encode("utf-8")
+
+              thumbprint = (
+                  base64.urlsafe_b64encode(
+                      hashlib.sha256(canonical).digest()
+                  )
+                  .decode("ascii")
+                  .rstrip("=")
+              )
+
+          passed = sum(
+              item["passed"] for item in checks
+          )
+
+          result = {
+              "expected": 12,
+              "executed": len(checks),
+              "passed": passed,
+              "failed": len(checks) - passed,
+              "expected_kid": expected_kid,
+              "public_key_count": len(keys),
+              "public_key_thumbprint": thumbprint,
+              "jwt_signature_tested": False,
+              "checks": checks,
+          }
+
+          (report / "jwks-validation.json").write_text(
+              json.dumps(result, indent=2),
+              encoding="utf-8",
+          )
+
+          print(f"JWKS: {passed}/12")
+
+          if passed != 12:
+              raise SystemExit(
+                  "FAIL: JWKS acceptance policy"
+              )
+          PY
+
+      # ======================================================
+      # 07. OAUTH CAPABILITY INVENTORY
+      # ======================================================
+
+      - name: Inspect advertised OAuth capabilities
+        id: capabilities
+        if: ${{ always() && steps.baseline.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import json
+          import os
+          import pathlib
+          from urllib.parse import urlsplit
+
+          report = pathlib.Path(os.environ["REPORT_DIR"])
+          path = report / "oauth_metadata.json"
+
+          metadata = (
+              json.loads(path.read_text(encoding="utf-8"))
+              if path.is_file()
+              else {}
+          )
+
+          expected_host = urlsplit(
+              os.environ["PROJECT_URL"]
+          ).hostname
+
+          registration = metadata.get(
+              "registration_endpoint"
+          )
+
+          registration_safe = False
+
+          if isinstance(registration, str):
+              parsed = urlsplit(registration)
+
+              registration_safe = (
+                  parsed.scheme == "https"
+                  and parsed.netloc == expected_host
+                  and not parsed.query
+                  and not parsed.fragment
+                  and bool(parsed.path)
+              )
+
+          scopes = metadata.get("scopes_supported", [])
+
+          if not isinstance(scopes, list):
+              scopes = []
+
+          scopes = [
+              item for item in scopes
+              if isinstance(item, str)
+          ]
+
+          planned_scopes = [
+              "ats:analyze",
+              "skills:analyze",
+              "jobs:match",
+              "resume:optimize",
+              "interview:prepare",
+              "coverletter:generate",
+              "career:plan",
+          ]
+
+          def advertised(field):
+              value = metadata.get(field)
+
+              if value is True:
+                  return "ADVERTISED"
+
+              if value is False:
+                  return "ADVERTISED_FALSE"
+
+              return "NOT_ADVERTISED"
+
+          result = {
+              "dcr": (
+                  "ADVERTISED"
+                  if registration_safe
+                  else (
+                      "ENDPOINT_REQUIRES_REVIEW"
+                      if registration
+                      else "NOT_ADVERTISED"
+                  )
+              ),
+              "cimd": advertised(
+                  "client_id_metadata_document_supported"
+              ),
+              "rfc9207": advertised(
+                  "authorization_response_iss_parameter_supported"
+              ),
+              "resource_indicator_hint": advertised(
+                  "resource_indicators_supported"
+              ),
+              "rfc8707_resource_binding": "NOT_TESTED",
+              "audience_enforcement": "NOT_TESTED",
+              "scopes_advertised": scopes,
+              "planned_scopes_advertised": [
+                  scope for scope in planned_scopes
+                  if scope in scopes
+              ],
+              "planned_scopes_not_advertised": [
+                  scope for scope in planned_scopes
+                  if scope not in scopes
+              ],
+              "custom_scope_enforcement": "NOT_TESTED",
+              "redirect_uri_enforcement": "NOT_TESTED",
+              "client_registration_tested": False,
+              "token_issuance_tested": False,
+              "chatgpt_end_to_end": "NOT_TESTED",
+              "production_authorization": "BLOCKED",
+          }
+
+          (report / "oauth-capabilities.json").write_text(
+              json.dumps(result, indent=2),
+              encoding="utf-8",
+          )
+
+          for field in [
+              "dcr",
+              "cimd",
+              "rfc9207",
+              "resource_indicator_hint",
+              "rfc8707_resource_binding",
+              "audience_enforcement",
+              "custom_scope_enforcement",
+              "chatgpt_end_to_end",
+          ]:
+              print(f"{field}: {result[field]}")
+
+          print("PASS: Capability inventory generated")
+          print("NOTICE: Advertised support is not runtime proof")
+          PY
+
+      # ======================================================
+      # 08. FINAL SOURCE INTEGRITY
+      # ======================================================
+
+      - name: Verify source integrity after audit
+        id: integrity
+        if: ${{ always() && steps.baseline.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sha256sum --check \
+            "$REPORT_DIR/baseline.sha256"
+
+          git diff --exit-code \
+            "$BASELINE_COMMIT" HEAD -- "$MCP_DIR"
+
+          git diff --exit-code HEAD -- \
+            "$MCP_DIR" \
+            ".github/workflows/worknely-mcp-protocol.yml"
+
+          echo "PASS: Baseline source integrity preserved"
+          echo "PASS: No MCP source modifications"
+
+      # ======================================================
+      # 09. UNIFIED AUDIT REPORT
+      # ======================================================
+
+      - name: Generate unified OAuth audit report
+        id: report
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$REPORT_DIR"
+
+          python3 <<'PY'
+          import json
+          import os
+          import pathlib
+
+          report = pathlib.Path(os.environ["REPORT_DIR"])
+
+          def load(filename):
+              path = report / filename
+
+              if not path.is_file():
+                  return {}
+
+              return json.loads(
+                  path.read_text(encoding="utf-8")
+              )
+
+          baseline = load("baseline-integrity.json")
+          http = load("http-discovery.json")
+          metadata = load("metadata-validation.json")
+          jwks = load("jwks-validation.json")
+          capabilities = load("oauth-capabilities.json")
+
+          http_passed = sum(
+              bool(http.get(name, {}).get("success"))
+              for name in [
+                  "oauth_metadata",
+                  "oidc_metadata",
+                  "jwks",
+              ]
+          )
+
+          total_passed = (
+              http_passed
+              + metadata.get("passed", 0)
+              + jwks.get("passed", 0)
+          )
+
+          result = {
+              "module": os.environ["MODULE"],
+              "workflow_version": os.environ["WORKFLOW_VERSION"],
+              "commit": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "mode": "READ_ONLY",
+              "baseline": {
+                  "previously_validated": 88,
+                  "rerun": False,
+                  "integrity": baseline.get("passed", False),
+              },
+              "discovery": {
+                  "expected": 3,
+                  "passed": http_passed,
+              },
+              "metadata": {
+                  "expected": 16,
+                  "passed": metadata.get("passed", 0),
+              },
+              "jwks": {
+                  "expected": 12,
+                  "passed": jwks.get("passed", 0),
+              },
+              "new_checks_expected": 31,
+              "new_checks_passed": total_passed,
+              "new_checks_not_passed": 31 - total_passed,
+              "capabilities": capabilities,
+              "oauth_provider_fully_validated": False,
+              "token_issuance": "NOT_PERFORMED",
+              "client_registration": "NOT_PERFORMED",
+              "database_changes": "NONE",
+              "production_authorization": "NOT_GRANTED",
+              "production_deployment": "NOT_PERFORMED",
+          }
+
+          (report / "unified-oauth-audit.json").write_text(
+              json.dumps(result, indent=2),
+              encoding="utf-8",
+          )
+
+          with open(
+              os.environ["GITHUB_OUTPUT"],
+              "a",
+              encoding="utf-8",
+          ) as output:
+              output.write(f"passed={total_passed}\n")
+              output.write("expected=31\n")
+
+          print(f"NEW AUDIT CHECKS: {total_passed}/31")
+          print("PREVIOUS BASELINE: 88/88")
+          print("BASELINE TESTS RERUN: NO")
+          print("PRODUCTION AUTHORIZATION: NOT GRANTED")
+          PY
+
+      # ======================================================
+      # 10. UPLOAD SAFE EVIDENCE
+      # ======================================================
+
+      - name: Upload OAuth discovery evidence
+        id: evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: worknely-mcp-oauth-discovery-v1.0.0
+          path: oauth-discovery-report/
+          if-no-files-found: error
+          retention-days: 7
+
+      # ======================================================
+      # 11. FAIL-CLOSED DISCOVERY GATE
+      # ======================================================
+
+      - name: Evaluate OAuth discovery acceptance gate
+        id: gate
+        if: always()
+        shell: bash
+        env:
+          GUARD: ${{ steps.guard.outcome }}
+          BASELINE: ${{ steps.baseline.outcome }}
+          DISCOVERY: ${{ steps.discovery.outcome }}
+          METADATA: ${{ steps.metadata.outcome }}
+          JWKS: ${{ steps.jwks.outcome }}
+          CAPABILITIES: ${{ steps.capabilities.outcome }}
+          INTEGRITY: ${{ steps.integrity.outcome }}
+          REPORT: ${{ steps.report.outcome }}
+          EVIDENCE: ${{ steps.evidence.outcome }}
+          PASSED: ${{ steps.report.outputs.passed }}
+        run: |
+          set -euo pipefail
+
+          for control in \
+            GUARD \
+            BASELINE \
+            DISCOVERY \
+            METADATA \
+            JWKS \
+            CAPABILITIES \
+            INTEGRITY \
+            REPORT \
+            EVIDENCE
+          do
+            result="${!control}"
+
+            echo "$control: $result"
+
+            if [ "$result" != "success" ]; then
+              echo "FAIL: Discovery gate"
+              exit 1
+            fi
+          done
+
+          if [ "$PASSED" != "31" ]; then
+            echo "FAIL: Incomplete audit checks"
+            exit 1
+          fi
+
+          echo "PASS: OAuth discovery acceptance gate"
+          echo "PASS: 31/31 new audit checks"
+          echo "PASS: Baseline integrity"
+          echo "OAUTH PROVIDER APPROVAL: PENDING"
+          echo "PRODUCTION AUTHORIZATION: NOT GRANTED"
+          echo "PRODUCTION DEPLOYMENT: NOT PERFORMED"
+
+      # ======================================================
+      # 12. FINAL SUMMARY
+      # ======================================================
+
+      - name: Publish security audit summary
+        if: always()
+        shell: bash
+        env:
+          GATE: ${{ steps.gate.outcome }}
+          PASSED: ${{ steps.report.outputs.passed }}
+          BASELINE: ${{ steps.baseline.outcome }}
+          DISCOVERY: ${{ steps.discovery.outcome }}
+          METADATA: ${{ steps.metadata.outcome }}
+          JWKS: ${{ steps.jwks.outcome }}
+        run: |
+          {
+            echo "# Worknely OAuth Discovery V1.0.0"
+            echo ""
+            echo "| Control | Result |"
+            echo "|---|---|"
+            echo "| Baseline integrity | $BASELINE |"
+            echo "| Previously validated tests | 88/88 |"
+            echo "| Baseline tests rerun | No |"
+            echo "| HTTP discovery | $DISCOVERY |"
+            echo "| OAuth metadata | $METADATA |"
+            echo "| JWKS validation | $JWKS |"
+            echo "| New audit checks | ${PASSED:-0}/31 |"
+            echo "| Discovery gate | $GATE |"
+            echo ""
+            echo "## Pending production requirements"
+            echo ""
+            echo "- RFC 8707 resource binding"
+            echo "- Access token audience enforcement"
+            echo "- Custom scope enforcement"
+            echo "- OAuth client registration validation"
+            echo "- Redirect URI validation"
+            echo "- Consent UI and account linking"
+            echo "- Actual JWT signature verification"
+            echo "- Refresh token security"
+            echo "- ChatGPT end-to-end authorization"
+            echo ""
+            echo "## Safety boundaries"
+            echo ""
+            echo "- HTTP GET only for Supabase audit"
+            echo "- No OAuth token issuance"
+            echo "- No OAuth client registration"
+            echo "- No database changes"
+            echo "- No Supabase configuration changes"
+            echo "- Production authorization NOT GRANTED"
+            echo "- Production deployment NOT PERFORMED"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+# ============================================================
+# END - WORKNELY MCP OAUTH DISCOVERY V1.0.0
+# ============================================================
