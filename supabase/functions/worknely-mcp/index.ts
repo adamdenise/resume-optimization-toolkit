@@ -1,19 +1,22 @@
-// ============================================================
+
+ // ============================================================
 // WORKNELY MCP SERVER
 // Module 10.6.2.1 - MCP Server Foundation
 // Patch 10.6.2.2.1 - TypeScript Buffer Compatibility Fix
-// Version: 0.1.1
+// Module 10.6.2.5.1.2 - MCP SDK Security Remediation
+// Version: 0.1.2
 // Architecture: Stateless Streamable HTTP
 // Runtime: Supabase Edge Functions / Deno
+// Release status: SECURITY VALIDATION REQUIRED
 // ============================================================
 
 import {
   McpServer
-} from "npm:@modelcontextprotocol/sdk@1.25.3/server/mcp.js";
+} from "npm:@modelcontextprotocol/sdk@1.32.2/server/mcp.js";
 
 import {
   WebStandardStreamableHTTPServerTransport
-} from "npm:@modelcontextprotocol/sdk@1.25.3/server/webStandardStreamableHttp.js";
+} from "npm:@modelcontextprotocol/sdk@1.32.2/server/webStandardStreamableHttp.js";
 
 // ============================================================
 // 01. SERVER CONFIGURATION
@@ -21,8 +24,8 @@ import {
 
 const CONFIG = Object.freeze({
   name: "worknely-mcp",
-  version: "0.1.1",
-  module: "10.6.2.2.1",
+  version: "0.1.2",
+  module: "10.6.2.5.1.2",
   product: "Worknely",
   maxBodyBytes: 16384,
   website:
@@ -59,7 +62,7 @@ function errorResponse(
 
 // ============================================================
 // 03. REQUEST BODY PROTECTION
-// TypeScript ArrayBuffer compatibility fix
+// TypeScript ArrayBuffer compatibility retained
 // ============================================================
 
 async function readLimitedBody(
@@ -323,6 +326,7 @@ Deno.serve(async (request: Request) => {
 
 // ============================================================
 // END - WORKNELY MCP FOUNDATION
-// Module 10.6.2.2.1
-// Version 0.1.1
+// Module 10.6.2.5.1.2
+// Version 0.1.2
+// SECURITY VALIDATION REQUIRED BEFORE DEPLOYMENT
 // ============================================================
