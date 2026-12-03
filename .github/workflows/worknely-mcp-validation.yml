@@ -1,8 +1,8 @@
 
 # ============================================================
-# WORKNELY MODULE 10.6.2.5.1.6.2
-# Unified MCP Security Validation & Dependency Audit
-# Server Version: 0.1.2
+# WORKNELY MODULE 10.6.2.5.1.7.1
+# Unified MCP Security Validation
+# Server Version: 0.1.3
 # Deployment: DISABLED
 # ============================================================
 
@@ -31,6 +31,7 @@ jobs:
 
     env:
       MCP_DIR: supabase/functions/worknely-mcp
+      MCP_SERVER_VERSION: "0.1.3"
       MCP_SDK_VERSION: "1.32.2"
       HONO_NODE_VERSION: "2.1.8"
 
@@ -65,7 +66,7 @@ jobs:
 
           echo "PASS: Deno runtime"
 
-      - name: Verify MCP source
+      - name: Verify MCP foundation source
         run: |
           set -euo pipefail
 
@@ -75,16 +76,18 @@ jobs:
 
           grep -Fq '10.6.2.1' "$FILE"
           grep -Fq '10.6.2.5.1.2' "$FILE"
-          grep -Fq 'version: "0.1.2"' "$FILE"
+          grep -Fq '10.6.2.5.1.7' "$FILE"
+
+          grep -Fq "version: \"$MCP_SERVER_VERSION\"" "$FILE"
 
           grep -Fq "${MCP_SDK_VERSION}/server/mcp.js" "$FILE"
+
           grep -Fq "${MCP_SDK_VERSION}/server/webStandardStreamableHttp.js" "$FILE"
 
           grep -Fq 'WebStandardStreamableHTTPServerTransport' "$FILE"
           grep -Fq 'worknely_get_capabilities' "$FILE"
           grep -Fq 'sessionIdGenerator: undefined' "$FILE"
           grep -Fq 'enableJsonResponse: true' "$FILE"
-          grep -Fq 'maxBodyBytes: 16384' "$FILE"
 
           if grep -Fq 'sdk@1.25.3' "$FILE"; then
             echo "FAIL: Legacy vulnerable SDK detected"
@@ -92,6 +95,75 @@ jobs:
           fi
 
           echo "PASS: MCP foundation source checks"
+
+      - name: Verify HTTP security controls
+        run: |
+          set -euo pipefail
+
+          FILE="$MCP_DIR/index.ts"
+
+          for CONTROL in \
+            'maxBodyBytes: 16384' \
+            'maxJsonDepth: 16' \
+            'maxJsonNodes: 1024' \
+            'bodyTimeoutMs: 5000' \
+            'maxMethodLength: 128' \
+            'maxIdLength: 256' \
+            'validateHeaders' \
+            'readLimitedBody' \
+            'validateJsonComplexity' \
+            'validateRpcEnvelope' \
+            'validateBody' \
+            'fatal: true' \
+            'Promise.race' \
+            'reader.cancel' \
+            'secureResponse' \
+            'X-Content-Type-Options' \
+            'Cache-Control' \
+            'Referrer-Policy' \
+            'X-Frame-Options' \
+            'ALLOWED_ORIGINS' \
+            'export async function handleRequest' \
+            'import.meta.main' \
+            'Deno.serve(handleRequest)' \
+            'accountAccess: false' \
+            'databaseAccess: false' \
+            'personalDataAccess: false' \
+            'persistentStorage: false'
+          do
+
+            grep -Fq "$CONTROL" "$FILE" || {
+              echo "FAIL: Missing source control: $CONTROL"
+              exit 1
+            }
+
+            echo "PASS: Source control: $CONTROL"
+
+          done
+
+          echo "PASS: HTTP security source checks"
+
+      - name: Verify Career Intelligence roadmap
+        run: |
+          set -euo pipefail
+
+          FILE="$MCP_DIR/index.ts"
+
+          for TOOL in \
+            worknely_ats_analysis \
+            worknely_skill_gap \
+            worknely_job_match \
+            worknely_resume_optimizer \
+            worknely_interview_prep \
+            worknely_cover_letter \
+            worknely_career_plan
+          do
+
+            grep -Fq "$TOOL" "$FILE"
+
+            echo "PASS: Planned tool retained: $TOOL"
+
+          done
 
       - name: Verify dependency configuration
         working-directory: supabase/functions/worknely-mcp
@@ -129,7 +201,7 @@ jobs:
           print("PASS: Frozen dependency configuration")
           PY
 
-          sha256sum deno.lock deno.json package.json \
+          sha256sum index.ts deno.lock deno.json package.json \
             > "$RUNNER_TEMP/worknely-lock.sha256"
 
       - name: Resolve frozen MCP dependencies
@@ -229,14 +301,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          deno audit --help
-
           deno audit --level=low \
             2>&1 | tee "$RUNNER_TEMP/worknely-mcp-audit.txt"
 
           echo "PASS: Dependency vulnerability audit"
 
-      - name: Verify dependency integrity after audit
+      - name: Verify source and dependency integrity
         if: always()
         working-directory: supabase/functions/worknely-mcp
         run: |
@@ -247,9 +317,9 @@ jobs:
           sha256sum -c "$RUNNER_TEMP/worknely-lock.sha256"
 
           git diff --exit-code -- \
-            deno.lock deno.json package.json
+            index.ts deno.lock deno.json package.json
 
-          echo "PASS: Dependency integrity"
+          echo "PASS: Source and dependency integrity"
 
       - name: Upload validation artifacts
         if: always()
@@ -279,12 +349,14 @@ jobs:
           {
             echo "## Worknely MCP Security Validation"
             echo ""
-            echo "- Module: 10.6.2.5.1.6.2"
-            echo "- Server version: 0.1.2"
+            echo "- Module: 10.6.2.5.1.7.1"
+            echo "- Server version: $MCP_SERVER_VERSION"
             echo "- MCP SDK: $MCP_SDK_VERSION"
             echo "- Hono Node Server: $HONO_NODE_VERSION"
             echo "- Frozen Lockfile: REQUIRED"
             echo "- Audit outcome: ${{ steps.security_audit.outcome }}"
             echo "- Job status: ${{ job.status }}"
+            echo "- HTTP runtime tests: PENDING"
+            echo "- Protocol tests: PENDING"
             echo "- Deployment: NOT PERFORMED"
           } >> "$GITHUB_STEP_SUMMARY"
