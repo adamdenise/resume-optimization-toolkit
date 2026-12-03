@@ -3,7 +3,7 @@
   "nodeModulesDir": "auto",
   "lock": {
     "path": "./deno.lock",
-    "frozen": false
+    "frozen": true
   },
   "tasks": {
     "check": "deno check index.ts",
