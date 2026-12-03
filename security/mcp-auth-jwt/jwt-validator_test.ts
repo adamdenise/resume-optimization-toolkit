@@ -268,7 +268,7 @@ async function createFixture():
 
     );
 
-  const publicJwk: JsonWebKey = {
+  const publicJwk: JsonWebKey & { kid: string } = {
 
     ...exportedPublicKey,
 
