@@ -1,7 +1,10 @@
 // ============================================================
 // WORKNELY MCP PROTECTED RESOURCE METADATA SECURITY TESTS
 // Module: 10.6.2.5.1.9.2.3.3
-// Version: 1.0.0
+// Remediation: 10.6.2.5.1.9.2.3.3.1
+// Version: 1.0.1
+// Target Metadata Engine: 1.0.0
+// Fix: TS2352 negative test type conversion
 // Standards: RFC 9728 / MCP 2025-11-25
 // Expected tests: 40
 // Network: DENIED
@@ -1366,6 +1369,13 @@ Deno.test("AUTH-META-37 insufficient scope challenge", () => {
 
 });
 
+// ============================================================
+// AUTH-META-38
+// V1.0.1 Type Safety Fix
+// Explicit unknown bridge for intentionally invalid test data.
+// Runtime rejection remains mandatory.
+// ============================================================
+
 Deno.test("AUTH-META-38 reject unsafe challenge inputs", () => {
 
   rejects(
@@ -1416,7 +1426,7 @@ Deno.test("AUTH-META-38 reject unsafe challenge inputs", () => {
 
         "ats:analyze\r\nX-Injected: true"
 
-      ] as WorknelyScope[]
+      ] as unknown as WorknelyScope[]
 
     ),
 
@@ -1680,7 +1690,12 @@ Deno.test("AUTH-META-40 production access remains disabled", () => {
 
 // ============================================================
 // END - PROTECTED RESOURCE METADATA SECURITY TESTS
+// Version: 1.0.1
+// Remediation: 10.6.2.5.1.9.2.3.3.1
 // Expected inventory: AUTH-META-01 through AUTH-META-40
+// All 40 tests preserved.
+// TS2352 negative test conversion corrected.
+// Runtime security assertions preserved.
 // No external network requests.
 // No environment access.
 // No token issuance.
