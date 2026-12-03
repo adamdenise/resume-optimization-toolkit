@@ -1,9 +1,10 @@
 # ============================================================
-# WORKNELY MCP OAUTH DISCOVERY & JWKS COMPATIBILITY VALIDATION
-# Module: 10.6.2.5.1.9.2.3.1.2
-# Version: 1.0.0
+# WORKNELY MCP OAUTH DISCOVERY & JWKS COMPATIBILITY
+# Module: 10.6.2.5.1.9.2.3.1.2.1
+# Version: 1.0.1
 # Architecture: Read-Only OAuth Provider Audit
 # Baseline: 88/88 previously validated tests
+# Acceptance Controls: 32
 # Production Deployment: BLOCKED
 # ============================================================
 
@@ -31,11 +32,12 @@ jobs:
     timeout-minutes: 10
 
     env:
-      MODULE: "10.6.2.5.1.9.2.3.1.2"
-      WORKFLOW_VERSION: "1.0.0"
+      MODULE: "10.6.2.5.1.9.2.3.1.2.1"
+      WORKFLOW_VERSION: "1.0.1"
       APPROVED_BRANCH: "security/mcp-production-readiness"
       BASELINE_COMMIT: "1c80ded308e852dcb3edddb5fd715b5571fb146e"
       BASELINE_TESTS: "88"
+      EXPECTED_CHECKS: "32"
       MCP_DIR: "supabase/functions/worknely-mcp"
       PROJECT_URL: "https://xuyronnwsokfadnekeir.supabase.co"
       EXPECTED_KID: "e1713a9a-5c11-4607-92d3-f649097789df"
@@ -89,7 +91,7 @@ jobs:
           persist-credentials: false
 
       # ======================================================
-      # 03. BASELINE INTEGRITY
+      # 03. IMMUTABLE BASELINE INTEGRITY
       # ======================================================
 
       - name: Verify immutable MCP baseline
@@ -206,10 +208,10 @@ jobs:
             > "$REPORT_DIR/baseline.sha256"
 
       # ======================================================
-      # 04. READ-ONLY HTTP DISCOVERY
+      # 04. MULTI-ENDPOINT READ-ONLY DISCOVERY
       # ======================================================
 
-      - name: Fetch public OAuth metadata and JWKS
+      - name: Fetch OAuth OIDC and JWKS public metadata
         id: discovery
         shell: bash
         run: |
@@ -226,6 +228,7 @@ jobs:
 
           report = pathlib.Path(os.environ["REPORT_DIR"])
           base = os.environ["PROJECT_URL"]
+          issuer = base + "/auth/v1"
 
           allowed_host = (
               "xuyronnwsokfadnekeir.supabase.co"
@@ -244,17 +247,25 @@ jobs:
               raise SystemExit("FAIL: Invalid project URL")
 
           endpoints = {
-              "oauth_metadata": (
+              "oauth_rfc8414": (
                   base +
                   "/.well-known/oauth-authorization-server/auth/v1"
               ),
-              "oidc_metadata": (
+              "oauth_supabase": (
+                  issuer +
+                  "/.well-known/oauth-authorization-server"
+              ),
+              "oidc_inserted": (
                   base +
-                  "/auth/v1/.well-known/openid-configuration"
+                  "/.well-known/openid-configuration/auth/v1"
+              ),
+              "oidc_metadata": (
+                  issuer +
+                  "/.well-known/openid-configuration"
               ),
               "jwks": (
-                  base +
-                  "/auth/v1/.well-known/jwks.json"
+                  issuer +
+                  "/.well-known/jwks.json"
               ),
           }
 
@@ -285,7 +296,56 @@ jobs:
           def reject_constant(value):
               raise ValueError("Non-standard JSON constant")
 
+          def save(filename, document):
+              (report / filename).write_text(
+                  json.dumps(document, indent=2),
+                  encoding="utf-8",
+              )
+
+          metadata_fields = {
+              "issuer",
+              "authorization_endpoint",
+              "token_endpoint",
+              "jwks_uri",
+              "registration_endpoint",
+              "revocation_endpoint",
+              "response_types_supported",
+              "grant_types_supported",
+              "scopes_supported",
+              "code_challenge_methods_supported",
+              "token_endpoint_auth_methods_supported",
+              "client_id_metadata_document_supported",
+              "authorization_response_iss_parameter_supported",
+              "resource_indicators_supported",
+              "id_token_signing_alg_values_supported",
+          }
+
+          array_fields = {
+              "response_types_supported",
+              "grant_types_supported",
+              "scopes_supported",
+              "code_challenge_methods_supported",
+              "token_endpoint_auth_methods_supported",
+              "id_token_signing_alg_values_supported",
+          }
+
+          boolean_fields = {
+              "client_id_metadata_document_supported",
+              "authorization_response_iss_parameter_supported",
+              "resource_indicators_supported",
+          }
+
+          url_fields = {
+              "issuer",
+              "authorization_endpoint",
+              "token_endpoint",
+              "jwks_uri",
+              "registration_endpoint",
+              "revocation_endpoint",
+          }
+
           results = {}
+          documents = {}
 
           for name, url in endpoints.items():
 
@@ -294,6 +354,7 @@ jobs:
                   "url": url,
                   "status": None,
                   "success": False,
+                  "validated_document": False,
               }
 
               try:
@@ -304,7 +365,7 @@ jobs:
                           "Accept": "application/json",
                           "Accept-Encoding": "identity",
                           "User-Agent": (
-                              "Worknely-OAuth-Audit/1.0.0"
+                              "Worknely-OAuth-Audit/1.0.1"
                           ),
                       },
                   )
@@ -348,6 +409,7 @@ jobs:
                           raise ValueError("Invalid JSON object")
 
                       if name == "jwks":
+
                           keys = document.get("keys")
 
                           if not isinstance(keys, list):
@@ -359,6 +421,7 @@ jobs:
                           }
 
                           for key in keys:
+
                               if not isinstance(key, dict):
                                   raise ValueError(
                                       "Invalid JWK object"
@@ -387,42 +450,92 @@ jobs:
                           }
 
                       else:
-                          safe_fields = {
-                              "issuer",
+
+                          if document.get("issuer") != issuer:
+                              raise ValueError("Issuer mismatch")
+
+                          for field in array_fields:
+                              if field not in document:
+                                  continue
+
+                              value = document[field]
+
+                              if (
+                                  not isinstance(value, list)
+                                  or not all(
+                                      isinstance(item, str)
+                                      and bool(item)
+                                      for item in value
+                                  )
+                              ):
+                                  raise ValueError(
+                                      "Invalid metadata array"
+                                  )
+
+                          for field in boolean_fields:
+                              if (
+                                  field in document
+                                  and not isinstance(
+                                      document[field], bool
+                                  )
+                              ):
+                                  raise ValueError(
+                                      "Invalid metadata boolean"
+                                  )
+
+                          for field in url_fields:
+                              if field not in document:
+                                  continue
+
+                              value = document[field]
+
+                              if not isinstance(value, str):
+                                  raise ValueError(
+                                      "Invalid metadata URL"
+                                  )
+
+                              parsed = urlsplit(value)
+
+                              if (
+                                  parsed.scheme != "https"
+                                  or parsed.netloc != allowed_host
+                                  or parsed.query
+                                  or parsed.fragment
+                                  or not parsed.path
+                              ):
+                                  raise ValueError(
+                                      "Unapproved metadata URL"
+                                  )
+
+                          for field in [
                               "authorization_endpoint",
                               "token_endpoint",
                               "jwks_uri",
-                              "registration_endpoint",
-                              "revocation_endpoint",
-                              "response_types_supported",
-                              "grant_types_supported",
-                              "scopes_supported",
-                              "code_challenge_methods_supported",
-                              "token_endpoint_auth_methods_supported",
-                              "client_id_metadata_document_supported",
-                              "authorization_response_iss_parameter_supported",
-                              "resource_indicators_supported",
-                              "id_token_signing_alg_values_supported",
-                          }
+                          ]:
+                              if not document.get(field):
+                                  raise ValueError(
+                                      "Missing critical endpoint"
+                                  )
 
                           safe_document = {
                               field: value
                               for field, value in document.items()
-                              if field in safe_fields
+                              if field in metadata_fields
                           }
 
-                      (report / f"{name}.json").write_text(
-                          json.dumps(safe_document, indent=2),
-                          encoding="utf-8",
-                      )
+                      save(f"{name}.json", safe_document)
+
+                      documents[name] = safe_document
 
                       entry["success"] = True
+                      entry["validated_document"] = True
                       entry["content_type"] = content_type
                       entry["response_bytes"] = len(body)
 
               except urllib.error.HTTPError as error:
                   entry["status"] = error.code
                   entry["error_type"] = "HTTPError"
+                  error.close()
 
               except Exception as error:
                   entry["error_type"] = type(error).__name__
@@ -430,31 +543,133 @@ jobs:
               results[name] = entry
 
               print(
-                  f"{'PASS' if entry['success'] else 'FAIL'}: "
+                  f"{'PASS' if entry['success'] else 'UNAVAILABLE'}: "
                   f"{name} HTTP {entry['status']}"
               )
 
-          (report / "http-discovery.json").write_text(
-              json.dumps(results, indent=2),
-              encoding="utf-8",
+          # Prefer the RFC 8414 endpoint.
+          # The provider-specific route is a diagnostic fallback.
+          # OIDC remains an independent discovery mechanism.
+
+          oauth_source = next(
+              (
+                  name for name in [
+                      "oauth_rfc8414",
+                      "oauth_supabase",
+                  ]
+                  if results[name]["success"]
+              ),
+              None,
           )
 
-          if not all(
-              entry["success"] for entry in results.values()
-          ):
-              raise SystemExit(
-                  "FAIL: One or more discovery endpoints unavailable"
+          oidc_source = next(
+              (
+                  name for name in [
+                      "oidc_inserted",
+                      "oidc_metadata",
+                  ]
+                  if results[name]["success"]
+              ),
+              None,
+          )
+
+          if oauth_source:
+              save(
+                  "oauth_metadata.json",
+                  documents[oauth_source],
               )
 
-          print("PASS: All three public metadata endpoints")
+          if oidc_source:
+              save(
+                  "oidc-selected.json",
+                  documents[oidc_source],
+              )
+
+          # A failed standard route is recorded, never hidden.
+          # Only HTTP 404/410 are tolerated for unused routes.
+          # TLS errors, invalid JSON, redirects and unexpected
+          # HTTP failures require investigation.
+
+          unexpected_failures = [
+              name for name, entry in results.items()
+              if (
+                  not entry["success"]
+                  and entry["status"] not in {404, 410}
+              )
+          ]
+
+          selection = {
+              "oauth_source": oauth_source,
+              "oidc_source": oidc_source,
+              "rfc8414_available": (
+                  results["oauth_rfc8414"]["success"]
+              ),
+              "supabase_alternative_available": (
+                  results["oauth_supabase"]["success"]
+              ),
+              "oidc_inserted_available": (
+                  results["oidc_inserted"]["success"]
+              ),
+              "oidc_appended_available": (
+                  results["oidc_metadata"]["success"]
+              ),
+              "oauth_document_available": bool(oauth_source),
+              "oidc_document_available": bool(oidc_source),
+              "jwks_available": results["jwks"]["success"],
+              "unexpected_failures": unexpected_failures,
+              "http_requests_attempted": len(results),
+              "http_requests_successful": sum(
+                  entry["success"]
+                  for entry in results.values()
+              ),
+              "standard_mcp_discovery_route_available": (
+                  results["oauth_rfc8414"]["success"]
+                  or bool(oidc_source)
+              ),
+              "production_authorization": "BLOCKED",
+          }
+
+          save("http-discovery.json", results)
+          save("discovery-selection.json", selection)
+
+          print(f"OAUTH_SOURCE: {oauth_source or 'NONE'}")
+          print(f"OIDC_SOURCE: {oidc_source or 'NONE'}")
+          print(
+              "RFC8414_ROUTE_AVAILABLE: "
+              f"{selection['rfc8414_available']}"
+          )
+
+          print(
+              "HTTP_REQUESTS: "
+              f"{selection['http_requests_successful']}/5"
+          )
+
           print("PASS: GET requests only")
           print("PASS: TLS certificate verification enabled")
           print("PASS: Redirect following disabled")
           print("PASS: No credentials transmitted")
+
+          if unexpected_failures:
+              raise SystemExit(
+                  "FAIL: Unexpected discovery endpoint failure"
+              )
+
+          if not (
+              oauth_source
+              and oidc_source
+              and results["jwks"]["success"]
+          ):
+              raise SystemExit(
+                  "FAIL: Required discovery documents unavailable"
+              )
+
+          print("PASS: OAuth metadata available")
+          print("PASS: OIDC metadata available")
+          print("PASS: JWKS available")
           PY
 
       # ======================================================
-      # 05. AUTHORIZATION SERVER METADATA
+      # 05. METADATA VALIDATION AND FALSE-POSITIVE PROTECTION
       # ======================================================
 
       - name: Validate OAuth and OIDC metadata
@@ -473,52 +688,116 @@ jobs:
           base = os.environ["PROJECT_URL"]
           issuer = base + "/auth/v1"
 
-          def load(name):
-              path = report / f"{name}.json"
+          def load(filename):
+              path = report / filename
 
               if not path.is_file():
                   return {}
 
-              return json.loads(
+              document = json.loads(
                   path.read_text(encoding="utf-8")
               )
 
-          oauth = load("oauth_metadata")
-          oidc = load("oidc_metadata")
+              return (
+                  document
+                  if isinstance(document, dict)
+                  else {}
+              )
+
+          selection = load("discovery-selection.json")
+          oauth = load("oauth_metadata.json")
+          oidc = load("oidc-selected.json")
+
+          oauth_ready = (
+              selection.get(
+                  "oauth_document_available"
+              ) is True
+              and bool(oauth)
+              and oauth.get("issuer") == issuer
+          )
+
+          oidc_ready = (
+              selection.get(
+                  "oidc_document_available"
+              ) is True
+              and bool(oidc)
+              and oidc.get("issuer") == issuer
+          )
 
           checks = []
 
-          def check(identifier, condition, description):
-              passed = bool(condition)
+          def check(
+              identifier,
+              condition,
+              description,
+              prerequisite=True,
+          ):
+              passed = (
+                  bool(prerequisite)
+                  and bool(condition)
+              )
 
               checks.append({
                   "id": identifier,
                   "description": description,
                   "passed": passed,
+                  "prerequisite_met": bool(prerequisite),
+                  "status": (
+                      "PASS"
+                      if passed
+                      else (
+                          "FAIL"
+                          if prerequisite
+                          else "BLOCKED"
+                      )
+                  ),
               })
 
+              status = (
+                  "PASS"
+                  if passed
+                  else (
+                      "FAIL"
+                      if prerequisite
+                      else "BLOCKED"
+                  )
+              )
+
               print(
-                  f"{'PASS' if passed else 'FAIL'}: "
-                  f"{identifier} {description}"
+                  f"{status}: {identifier} {description}"
+              )
+
+          def valid_array(document, field):
+              values = document.get(field)
+
+              return (
+                  isinstance(values, list)
+                  and bool(values)
+                  and all(
+                      isinstance(value, str)
+                      and bool(value)
+                      for value in values
+                  )
               )
 
           def contains(document, field, value):
-              values = document.get(field)
               return (
-                  isinstance(values, list)
-                  and value in values
+                  valid_array(document, field)
+                  and value in document[field]
               )
 
           check(
               "META-01",
               oauth.get("issuer") == issuer,
               "OAuth issuer exact match",
+              oauth_ready,
           )
 
           check(
               "META-02",
               oidc.get("issuer") == issuer,
               "OIDC issuer exact match",
+              oidc_ready,
           )
 
           check(
@@ -526,6 +805,7 @@ jobs:
               oauth.get("authorization_endpoint") ==
               issuer + "/oauth/authorize",
               "Authorization endpoint exact match",
+              oauth_ready,
           )
 
           check(
@@ -533,6 +813,7 @@ jobs:
               oauth.get("token_endpoint") ==
               issuer + "/oauth/token",
               "Token endpoint exact match",
+              oauth_ready,
           )
 
           check(
@@ -540,6 +821,7 @@ jobs:
               oauth.get("jwks_uri") ==
               issuer + "/.well-known/jwks.json",
               "OAuth JWKS URI exact match",
+              oauth_ready,
           )
 
           check(
@@ -547,6 +829,7 @@ jobs:
               oidc.get("jwks_uri") ==
               issuer + "/.well-known/jwks.json",
               "OIDC JWKS URI exact match",
+              oidc_ready,
           )
 
           check(
@@ -557,6 +840,7 @@ jobs:
                   "code",
               ),
               "Authorization code response advertised",
+              oauth_ready,
           )
 
           check(
@@ -567,6 +851,7 @@ jobs:
                   "authorization_code",
               ),
               "Authorization code grant advertised",
+              oauth_ready,
           )
 
           check(
@@ -577,6 +862,7 @@ jobs:
                   "refresh_token",
               ),
               "Refresh token grant advertised",
+              oauth_ready,
           )
 
           check(
@@ -587,16 +873,44 @@ jobs:
                   "S256",
               ),
               "PKCE S256 advertised",
+              oauth_ready,
+          )
+
+          # V1.0.1: Missing metadata can never pass
+          # negative capability assertions.
+
+          response_types_valid = (
+              oauth_ready
+              and valid_array(
+                  oauth,
+                  "response_types_supported",
+              )
+          )
+
+          response_types = (
+              oauth["response_types_supported"]
+              if response_types_valid
+              else []
+          )
+
+          implicit_response = any(
+              "token" in value.split()
+              for value in response_types
           )
 
           check(
               "META-11",
-              not contains(
-                  oauth,
-                  "response_types_supported",
-                  "token",
-              ),
+              not implicit_response,
               "Implicit token response not advertised",
+              response_types_valid,
+          )
+
+          grant_types_valid = (
+              oauth_ready
+              and valid_array(
+                  oauth,
+                  "grant_types_supported",
+              )
           )
 
           check(
@@ -607,31 +921,35 @@ jobs:
                   "password",
               ),
               "Password grant not advertised",
+              grant_types_valid,
+          )
+
+          auth_methods_valid = (
+              oauth_ready
+              and valid_array(
+                  oauth,
+                  "token_endpoint_auth_methods_supported",
+              )
+          )
+
+          auth_methods = (
+              oauth["token_endpoint_auth_methods_supported"]
+              if auth_methods_valid
+              else []
           )
 
           check(
               "META-13",
-              isinstance(
-                  oauth.get(
-                      "token_endpoint_auth_methods_supported"
-                  ),
-                  list,
-              )
-              and bool(
+              bool(
                   {
                       "none",
                       "client_secret_basic",
                       "client_secret_post",
                       "private_key_jwt",
-                  }.intersection(
-                      value for value in oauth.get(
-                          "token_endpoint_auth_methods_supported",
-                          [],
-                      )
-                      if isinstance(value, str)
-                  )
+                  }.intersection(auth_methods)
               ),
               "Recognized client authentication advertised",
+              auth_methods_valid,
           )
 
           check(
@@ -642,6 +960,7 @@ jobs:
                   "ES256",
               ),
               "ES256 OIDC signing advertised",
+              oidc_ready,
           )
 
           check(
@@ -650,6 +969,7 @@ jobs:
               oauth.get("authorization_endpoint")
               and bool(oauth.get("authorization_endpoint")),
               "OAuth and OIDC authorization consistency",
+              oauth_ready and oidc_ready,
           )
 
           check(
@@ -658,17 +978,130 @@ jobs:
               oauth.get("token_endpoint")
               and bool(oauth.get("token_endpoint")),
               "OAuth and OIDC token endpoint consistency",
+              oauth_ready and oidc_ready,
+          )
+
+          # Additional consistency control across every
+          # successfully retrieved discovery document.
+
+          routes = [
+              "oauth_rfc8414",
+              "oauth_supabase",
+              "oidc_inserted",
+              "oidc_metadata",
+          ]
+
+          http = load("http-discovery.json")
+
+          documents = {
+              name: load(f"{name}.json")
+              for name in routes
+              if http.get(name, {}).get("success") is True
+          }
+
+          core_fields = [
+              "issuer",
+              "authorization_endpoint",
+              "token_endpoint",
+              "jwks_uri",
+          ]
+
+          capability_fields = [
+              "response_types_supported",
+              "grant_types_supported",
+              "code_challenge_methods_supported",
+              "token_endpoint_auth_methods_supported",
+              "scopes_supported",
+              "id_token_signing_alg_values_supported",
+              "registration_endpoint",
+              "revocation_endpoint",
+              "client_id_metadata_document_supported",
+              "authorization_response_iss_parameter_supported",
+              "resource_indicators_supported",
+          ]
+
+          def normalize(value):
+              if isinstance(value, list):
+                  return sorted(set(value))
+              return value
+
+          conflicts = []
+
+          for name, document in documents.items():
+
+              for field in core_fields:
+
+                  if (
+                      not document.get(field)
+                      or document.get(field) != oauth.get(field)
+                  ):
+                      conflicts.append({
+                          "route": name,
+                          "field": field,
+                      })
+
+          names = list(documents)
+
+          for index, first in enumerate(names):
+
+              for second in names[index + 1:]:
+
+                  left = documents[first]
+                  right = documents[second]
+
+                  for field in capability_fields:
+
+                      if field not in left or field not in right:
+                          continue
+
+                      if normalize(left[field]) != normalize(
+                          right[field]
+                      ):
+                          conflicts.append({
+                              "route_a": first,
+                              "route_b": second,
+                              "field": field,
+                          })
+
+          consistency_ready = (
+              oauth_ready
+              and oidc_ready
+              and len(documents) >= 2
+          )
+
+          check(
+              "META-17",
+              not conflicts,
+              "All available discovery documents consistent",
+              consistency_ready,
           )
 
           passed = sum(
               item["passed"] for item in checks
           )
 
+          blocked = sum(
+              item["status"] == "BLOCKED"
+              for item in checks
+          )
+
+          failed = sum(
+              item["status"] == "FAIL"
+              for item in checks
+          )
+
           result = {
-              "expected": 16,
+              "expected": 17,
               "executed": len(checks),
               "passed": passed,
-              "failed": len(checks) - passed,
+              "failed": failed,
+              "blocked": blocked,
+              "oauth_source": selection.get("oauth_source"),
+              "oidc_source": selection.get("oidc_source"),
+              "oauth_document_available": oauth_ready,
+              "oidc_document_available": oidc_ready,
+              "compared_routes": list(documents),
+              "metadata_conflicts": conflicts,
               "checks": checks,
           }
 
@@ -677,16 +1110,18 @@ jobs:
               encoding="utf-8",
           )
 
-          print(f"METADATA: {passed}/16")
+          print(f"METADATA: {passed}/17")
+          print(f"METADATA_FAILED: {failed}")
+          print(f"METADATA_BLOCKED: {blocked}")
 
-          if passed != 16:
+          if passed != 17 or failed or blocked:
               raise SystemExit(
                   "FAIL: Metadata acceptance policy"
               )
           PY
 
       # ======================================================
-      # 06. JWKS STRUCTURAL VALIDATION
+      # 06. JWKS STRUCTURAL AND MATHEMATICAL VALIDATION
       # ======================================================
 
       - name: Validate ES256 public signing key
@@ -751,6 +1186,7 @@ jobs:
               )
 
           def coordinate(value):
+
               if not isinstance(value, str):
                   return None
 
@@ -782,6 +1218,7 @@ jobs:
           y = coordinate(selected.get("y"))
 
           # NIST P-256 curve parameters.
+
           p = int(
               "FFFFFFFF000000010000000000000000"
               "00000000FFFFFFFFFFFFFFFFFFFFFFFF",
@@ -908,7 +1345,12 @@ jobs:
 
           thumbprint = None
 
-          if valid_point and selected.get("kty") == "EC":
+          if (
+              valid_point
+              and selected.get("kty") == "EC"
+              and selected.get("crv") ==
+              os.environ["EXPECTED_CURVE"]
+          ):
               canonical = json.dumps(
                   {
                       "crv": selected["crv"],
@@ -975,12 +1417,28 @@ jobs:
           from urllib.parse import urlsplit
 
           report = pathlib.Path(os.environ["REPORT_DIR"])
-          path = report / "oauth_metadata.json"
 
-          metadata = (
-              json.loads(path.read_text(encoding="utf-8"))
-              if path.is_file()
-              else {}
+          def load(filename):
+              path = report / filename
+
+              return (
+                  json.loads(
+                      path.read_text(encoding="utf-8")
+                  )
+                  if path.is_file()
+                  else {}
+              )
+
+          metadata = load("oauth_metadata.json")
+          selection = load("discovery-selection.json")
+
+          available = (
+              selection.get(
+                  "oauth_document_available"
+              ) is True
+              and bool(metadata)
+              and metadata.get("issuer") ==
+              os.environ["PROJECT_URL"] + "/auth/v1"
           )
 
           expected_host = urlsplit(
@@ -993,7 +1451,8 @@ jobs:
 
           registration_safe = False
 
-          if isinstance(registration, str):
+          if available and isinstance(registration, str):
+
               parsed = urlsplit(registration)
 
               registration_safe = (
@@ -1006,13 +1465,18 @@ jobs:
 
           scopes = metadata.get("scopes_supported", [])
 
-          if not isinstance(scopes, list):
-              scopes = []
+          scopes_available = (
+              available
+              and isinstance(scopes, list)
+              and "scopes_supported" in metadata
+              and all(
+                  isinstance(item, str)
+                  for item in scopes
+              )
+          )
 
-          scopes = [
-              item for item in scopes
-              if isinstance(item, str)
-          ]
+          if not scopes_available:
+              scopes = []
 
           planned_scopes = [
               "ats:analyze",
@@ -1025,6 +1489,10 @@ jobs:
           ]
 
           def advertised(field):
+
+              if not available:
+                  return "UNKNOWN_METADATA_UNAVAILABLE"
+
               value = metadata.get(field)
 
               if value is True:
@@ -1035,16 +1503,32 @@ jobs:
 
               return "NOT_ADVERTISED"
 
+          if not available:
+              dcr = "UNKNOWN_METADATA_UNAVAILABLE"
+
+          elif registration_safe:
+              dcr = "ADVERTISED"
+
+          elif registration:
+              dcr = "ENDPOINT_REQUIRES_REVIEW"
+
+          else:
+              dcr = "NOT_ADVERTISED"
+
           result = {
-              "dcr": (
-                  "ADVERTISED"
-                  if registration_safe
-                  else (
-                      "ENDPOINT_REQUIRES_REVIEW"
-                      if registration
-                      else "NOT_ADVERTISED"
-                  )
+              "metadata_available": available,
+              "metadata_source": selection.get(
+                  "oauth_source"
               ),
+              "rfc8414_route_available": selection.get(
+                  "rfc8414_available", False
+              ),
+              "standard_mcp_discovery_route_available":
+                  selection.get(
+                      "standard_mcp_discovery_route_available",
+                      False,
+                  ),
+              "dcr": dcr,
               "cimd": advertised(
                   "client_id_metadata_document_supported"
               ),
@@ -1056,15 +1540,19 @@ jobs:
               ),
               "rfc8707_resource_binding": "NOT_TESTED",
               "audience_enforcement": "NOT_TESTED",
+              "scopes_metadata_available": scopes_available,
               "scopes_advertised": scopes,
               "planned_scopes_advertised": [
                   scope for scope in planned_scopes
-                  if scope in scopes
+                  if scopes_available and scope in scopes
               ],
               "planned_scopes_not_advertised": [
                   scope for scope in planned_scopes
-                  if scope not in scopes
+                  if scopes_available and scope not in scopes
               ],
+              "planned_scopes_unknown": (
+                  [] if scopes_available else planned_scopes
+              ),
               "custom_scope_enforcement": "NOT_TESTED",
               "redirect_uri_enforcement": "NOT_TESTED",
               "client_registration_tested": False,
@@ -1092,6 +1580,11 @@ jobs:
 
           print("PASS: Capability inventory generated")
           print("NOTICE: Advertised support is not runtime proof")
+
+          if not available:
+              raise SystemExit(
+                  "FAIL: Capability metadata unavailable"
+              )
           PY
 
       # ======================================================
@@ -1139,6 +1632,7 @@ jobs:
           report = pathlib.Path(os.environ["REPORT_DIR"])
 
           def load(filename):
+
               path = report / filename
 
               if not path.is_file():
@@ -1150,28 +1644,122 @@ jobs:
 
           baseline = load("baseline-integrity.json")
           http = load("http-discovery.json")
+          selection = load("discovery-selection.json")
           metadata = load("metadata-validation.json")
           jwks = load("jwks-validation.json")
           capabilities = load("oauth-capabilities.json")
 
-          http_passed = sum(
-              bool(http.get(name, {}).get("success"))
-              for name in [
-                  "oauth_metadata",
-                  "oidc_metadata",
-                  "jwks",
+          discovery_checks = {
+              "DISCOVERY-01": (
+                  selection.get(
+                      "oauth_document_available"
+                  ) is True
+              ),
+              "DISCOVERY-02": (
+                  selection.get(
+                      "oidc_document_available"
+                  ) is True
+              ),
+              "DISCOVERY-03": (
+                  selection.get("jwks_available") is True
+              ),
+          }
+
+          http_passed = sum(discovery_checks.values())
+
+          expected_metadata_ids = {
+              f"META-{number:02d}"
+              for number in range(1, 18)
+          }
+
+          expected_jwks_ids = {
+              f"JWKS-{number:02d}"
+              for number in range(1, 13)
+          }
+
+          def verify_check_inventory(
+              document, expected_ids
+          ):
+
+              checks = document.get("checks", [])
+
+              if not isinstance(checks, list):
+                  return False
+
+              if not all(
+                  isinstance(item, dict)
+                  for item in checks
+              ):
+                  return False
+
+              ids = [
+                  item.get("id")
+                  for item in checks
               ]
+
+              if not all(
+                  isinstance(identifier, str)
+                  for identifier in ids
+              ):
+                  return False
+
+              if not all(
+                  isinstance(item.get("passed"), bool)
+                  for item in checks
+              ):
+                  return False
+
+              actual_passed = sum(
+                  item["passed"] for item in checks
+              )
+
+              return (
+                  len(ids) == len(expected_ids)
+                  and set(ids) == expected_ids
+                  and document.get("expected") ==
+                  len(expected_ids)
+                  and document.get("executed") ==
+                  len(expected_ids)
+                  and document.get("passed") ==
+                  actual_passed
+              )
+
+          metadata_inventory_ok = verify_check_inventory(
+              metadata,
+              expected_metadata_ids,
+          )
+
+          jwks_inventory_ok = verify_check_inventory(
+              jwks,
+              expected_jwks_ids,
+          )
+
+          metadata_passed = (
+              metadata.get("passed", 0)
+              if metadata_inventory_ok
+              else 0
+          )
+
+          jwks_passed = (
+              jwks.get("passed", 0)
+              if jwks_inventory_ok
+              else 0
           )
 
           total_passed = (
               http_passed
-              + metadata.get("passed", 0)
-              + jwks.get("passed", 0)
+              + metadata_passed
+              + jwks_passed
+          )
+
+          expected = int(
+              os.environ["EXPECTED_CHECKS"]
           )
 
           result = {
               "module": os.environ["MODULE"],
-              "workflow_version": os.environ["WORKFLOW_VERSION"],
+              "workflow_version":
+                  os.environ["WORKFLOW_VERSION"],
               "commit": os.environ["GITHUB_SHA"],
               "run_id": os.environ["GITHUB_RUN_ID"],
               "mode": "READ_ONLY",
@@ -1183,18 +1771,35 @@ jobs:
               "discovery": {
                   "expected": 3,
                   "passed": http_passed,
+                  "checks": discovery_checks,
+                  "http_requests_expected": 5,
+                  "http_requests_attempted":
+                      selection.get(
+                          "http_requests_attempted", 0
+                      ),
+                  "http_requests_successful":
+                      selection.get(
+                          "http_requests_successful", 0
+                      ),
+                  "routes": http,
+                  "selection": selection,
               },
               "metadata": {
-                  "expected": 16,
-                  "passed": metadata.get("passed", 0),
+                  "expected": 17,
+                  "passed": metadata_passed,
+                  "failed": metadata.get("failed", 0),
+                  "blocked": metadata.get("blocked", 0),
+                  "inventory_valid": metadata_inventory_ok,
               },
               "jwks": {
                   "expected": 12,
-                  "passed": jwks.get("passed", 0),
+                  "passed": jwks_passed,
+                  "inventory_valid": jwks_inventory_ok,
               },
-              "new_checks_expected": 31,
+              "new_checks_expected": expected,
               "new_checks_passed": total_passed,
-              "new_checks_not_passed": 31 - total_passed,
+              "new_checks_not_passed":
+                  expected - total_passed,
               "capabilities": capabilities,
               "oauth_provider_fully_validated": False,
               "token_issuance": "NOT_PERFORMED",
@@ -1214,13 +1819,55 @@ jobs:
               "a",
               encoding="utf-8",
           ) as output:
-              output.write(f"passed={total_passed}\n")
-              output.write("expected=31\n")
 
-          print(f"NEW AUDIT CHECKS: {total_passed}/31")
+              output.write(f"passed={total_passed}\n")
+              output.write(f"expected={expected}\n")
+
+              output.write(
+                  "inventory_valid="
+                  f"{str(metadata_inventory_ok and jwks_inventory_ok).lower()}\n"
+              )
+
+              output.write(
+                  "rfc8414_available="
+                  f"{str(selection.get('rfc8414_available', False)).lower()}\n"
+              )
+
+              output.write(
+                  "oauth_source="
+                  f"{selection.get('oauth_source') or 'NONE'}\n"
+              )
+
+              output.write(
+                  "oidc_source="
+                  f"{selection.get('oidc_source') or 'NONE'}\n"
+              )
+
+          print(
+              f"NEW AUDIT CHECKS: {total_passed}/{expected}"
+          )
+
+          print(
+              "METADATA_INVENTORY_VALID: "
+              f"{metadata_inventory_ok}"
+          )
+
+          print(
+              "JWKS_INVENTORY_VALID: "
+              f"{jwks_inventory_ok}"
+          )
+
           print("PREVIOUS BASELINE: 88/88")
           print("BASELINE TESTS RERUN: NO")
           print("PRODUCTION AUTHORIZATION: NOT GRANTED")
+
+          if not (
+              metadata_inventory_ok
+              and jwks_inventory_ok
+          ):
+              raise SystemExit(
+                  "FAIL: Incomplete audit control inventory"
+              )
           PY
 
       # ======================================================
@@ -1232,7 +1879,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: worknely-mcp-oauth-discovery-v1.0.0
+          name: worknely-mcp-oauth-discovery-v1.0.1
           path: oauth-discovery-report/
           if-no-files-found: error
           retention-days: 7
@@ -1256,6 +1903,7 @@ jobs:
           REPORT: ${{ steps.report.outcome }}
           EVIDENCE: ${{ steps.evidence.outcome }}
           PASSED: ${{ steps.report.outputs.passed }}
+          INVENTORY_VALID: ${{ steps.report.outputs.inventory_valid }}
         run: |
           set -euo pipefail
 
@@ -1270,6 +1918,7 @@ jobs:
             REPORT \
             EVIDENCE
           do
+
             result="${!control}"
 
             echo "$control: $result"
@@ -1278,22 +1927,28 @@ jobs:
               echo "FAIL: Discovery gate"
               exit 1
             fi
+
           done
 
-          if [ "$PASSED" != "31" ]; then
+          if [ "$PASSED" != "$EXPECTED_CHECKS" ]; then
             echo "FAIL: Incomplete audit checks"
             exit 1
           fi
 
+          if [ "$INVENTORY_VALID" != "true" ]; then
+            echo "FAIL: Invalid control inventory"
+            exit 1
+          fi
+
           echo "PASS: OAuth discovery acceptance gate"
-          echo "PASS: 31/31 new audit checks"
+          echo "PASS: 32/32 audit checks"
           echo "PASS: Baseline integrity"
           echo "OAUTH PROVIDER APPROVAL: PENDING"
           echo "PRODUCTION AUTHORIZATION: NOT GRANTED"
           echo "PRODUCTION DEPLOYMENT: NOT PERFORMED"
 
       # ======================================================
-      # 12. FINAL SUMMARY
+      # 12. FINAL SECURITY SUMMARY
       # ======================================================
 
       - name: Publish security audit summary
@@ -1306,9 +1961,12 @@ jobs:
           DISCOVERY: ${{ steps.discovery.outcome }}
           METADATA: ${{ steps.metadata.outcome }}
           JWKS: ${{ steps.jwks.outcome }}
+          RFC8414_AVAILABLE: ${{ steps.report.outputs.rfc8414_available }}
+          OAUTH_SOURCE: ${{ steps.report.outputs.oauth_source }}
+          OIDC_SOURCE: ${{ steps.report.outputs.oidc_source }}
         run: |
           {
-            echo "# Worknely OAuth Discovery V1.0.0"
+            echo "# Worknely OAuth Discovery V1.0.1"
             echo ""
             echo "| Control | Result |"
             echo "|---|---|"
@@ -1318,11 +1976,25 @@ jobs:
             echo "| HTTP discovery | $DISCOVERY |"
             echo "| OAuth metadata | $METADATA |"
             echo "| JWKS validation | $JWKS |"
-            echo "| New audit checks | ${PASSED:-0}/31 |"
+            echo "| RFC 8414 route available | ${RFC8414_AVAILABLE:-unknown} |"
+            echo "| Selected OAuth route | ${OAUTH_SOURCE:-NONE} |"
+            echo "| Selected OIDC route | ${OIDC_SOURCE:-NONE} |"
+            echo "| Audit checks | ${PASSED:-0}/32 |"
             echo "| Discovery gate | $GATE |"
+            echo ""
+            echo "## Discovery compatibility"
+            echo ""
+            echo "- RFC 8414 path insertion tested"
+            echo "- Supabase OAuth alternative tested"
+            echo "- OIDC path insertion tested"
+            echo "- OIDC path appending tested"
+            echo "- JWKS endpoint tested"
+            echo "- Metadata consistency checked"
+            echo "- Missing metadata cannot pass negative checks"
             echo ""
             echo "## Pending production requirements"
             echo ""
+            echo "- RFC 9728 protected resource metadata"
             echo "- RFC 8707 resource binding"
             echo "- Access token audience enforcement"
             echo "- Custom scope enforcement"
@@ -1345,5 +2017,5 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
 # ============================================================
-# END - WORKNELY MCP OAUTH DISCOVERY V1.0.0
+# END - WORKNELY MCP OAUTH DISCOVERY V1.0.1
 # ============================================================
