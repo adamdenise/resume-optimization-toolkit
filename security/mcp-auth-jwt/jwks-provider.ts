@@ -535,7 +535,7 @@ export function validateJwksDocument(
 
   const seen = new Set<string>();
 
-  const supported: JsonWebKey[] = [];
+  const supported: (JsonWebKey & { kid: string })[] = [];
 
   const keyIds: string[] = [];
 
