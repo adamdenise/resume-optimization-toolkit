@@ -269,7 +269,7 @@ async function createFixture(): Promise<Fixture> {
 
   );
 
-  const publicJwk: JsonWebKey = {
+  const publicJwk: JsonWebKey & { kid: string } = {
 
     ...await crypto.subtle.exportKey(
 
@@ -289,7 +289,7 @@ async function createFixture(): Promise<Fixture> {
 
   };
 
-  const rotatedJwk: JsonWebKey = {
+  const rotatedJwk: JsonWebKey & { kid: string } = {
 
     ...await crypto.subtle.exportKey(
 
