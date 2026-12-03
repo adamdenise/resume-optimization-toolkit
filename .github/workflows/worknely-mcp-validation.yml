@@ -1,6 +1,12 @@
+
 # ============================================================
-# WORKNELY MODULE 10.6.2.2
-# MCP Dependency & Source Validation
+# WORKNELY MODULE 10.6.2.5.1.9.1.3
+# Main Branch Legacy Validation Workflow Guard
+# Version: 1.0.0
+# Legacy Validation Engine: RETIRED
+# Approved Validation: Unified 70-Test Security Suite
+# Production Access: DISABLED
+# Deployment: DISABLED
 # ============================================================
 
 name: Worknely MCP Validation
@@ -8,113 +14,142 @@ name: Worknely MCP Validation
 on:
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: worknely-mcp-validation
+  group: worknely-mcp-main-validation-guard
   cancel-in-progress: false
 
 jobs:
-  mcp-validation:
+  legacy-validation-guard:
 
     runs-on: ubuntu-24.04
 
-    timeout-minutes: 15
+    timeout-minutes: 2
 
     defaults:
       run:
         shell: bash
 
+    env:
+      MCP_MODULE: "10.6.2.5.1.9.1.3"
+
+      GUARD_VERSION: "1.0.0"
+
+      SECURITY_BRANCH: security/mcp-10.6.2.5.1.2
+
+      VALIDATION_WORKFLOW: .github/workflows/worknely-mcp-validation.yml
+
+      RELEASE_WORKFLOW: .github/workflows/worknely-mcp-protocol.yml
+
+      TARGET_SERVER_VERSION: "0.1.3"
+
+      TARGET_HTTP_TESTS: "35"
+
+      TARGET_MCP_TESTS: "35"
+
+      TARGET_TOTAL_TESTS: "70"
+
     steps:
 
-      - name: Checkout Worknely
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      # ======================================================
+      # 01. RETIRED VALIDATION NOTICE
+      # ======================================================
 
-      - name: Setup Deno
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-
-      - name: Verify Deno runtime
-        run: |
-          set -euo pipefail
-          deno --version
-
-      - name: Verify MCP source
+      - name: Report retired legacy validation
         run: |
           set -euo pipefail
 
-          FILE="supabase/functions/worknely-mcp/index.ts"
+          echo "Worknely MCP Validation Workflow Guard"
 
-          test -s "$FILE"
+          echo "Module: $MCP_MODULE"
 
-          grep -Fq '10.6.2.1' "$FILE"
-          grep -Fq '1.25.3/server/mcp.js' "$FILE"
-          grep -Fq 'WebStandardStreamableHTTPServerTransport' "$FILE"
-          grep -Fq 'worknely_get_capabilities' "$FILE"
-          grep -Fq 'sessionIdGenerator: undefined' "$FILE"
-          grep -Fq 'enableJsonResponse: true' "$FILE"
-          grep -Fq 'maxBodyBytes: 16384' "$FILE"
+          echo "Guard version: $GUARD_VERSION"
 
-          echo "PASS: MCP foundation source checks"
+          echo "Current ref: $GITHUB_REF"
 
-      - name: Resolve MCP dependencies
+          echo "Legacy validation engine: RETIRED"
+
+          echo "Legacy dependency validation: DISABLED"
+
+          echo "Production access: DISABLED"
+
+          echo "Deployment: DISABLED"
+
+      # ======================================================
+      # 02. APPROVED VALIDATION BASELINE
+      # ======================================================
+
+      - name: Report approved validation baseline
         run: |
           set -euo pipefail
 
-          deno cache \
-            --lock="$RUNNER_TEMP/worknely-mcp.lock" \
-            supabase/functions/worknely-mcp/index.ts
+          echo "Approved branch: $SECURITY_BRANCH"
 
-          echo "PASS: MCP dependency resolution"
+          echo "Target server: $TARGET_SERVER_VERSION"
 
-      - name: Validate TypeScript
-        run: |
-          set -euo pipefail
+          echo "Required HTTP tests: $TARGET_HTTP_TESTS"
 
-          deno check \
-            --lock="$RUNNER_TEMP/worknely-mcp.lock" \
-            --frozen \
-            supabase/functions/worknely-mcp/index.ts
+          echo "Required MCP tests: $TARGET_MCP_TESTS"
 
-          echo "PASS: MCP TypeScript validation"
+          echo "Required total tests: $TARGET_TOTAL_TESTS"
 
-      - name: Verify dependency graph
-        run: |
-          set -euo pipefail
+          echo "Validation workflow: $VALIDATION_WORKFLOW"
 
-          deno info --json \
-            supabase/functions/worknely-mcp/index.ts \
-            > "$RUNNER_TEMP/worknely-mcp-dependencies.json"
+          echo "Release workflow: $RELEASE_WORKFLOW"
 
-          test -s "$RUNNER_TEMP/worknely-mcp-dependencies.json"
+          echo "No tests executed by this guard"
 
-          echo "PASS: Dependency graph generated"
+          echo "No automatic workflow dispatch performed"
 
-      - name: Upload validation artifacts
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: worknely-mcp-validation
-          path: |
-            ${{ runner.temp }}/worknely-mcp.lock
-            ${{ runner.temp }}/worknely-mcp-dependencies.json
-          retention-days: 7
-          if-no-files-found: error
+      # ======================================================
+      # 03. GENERATE SECURITY SUMMARY
+      # ======================================================
 
-      - name: MCP validation summary
+      - name: Generate validation containment summary
         run: |
           {
-            echo "## Worknely MCP Validation"
+            echo "## Worknely MCP Validation Guard"
             echo ""
-            echo "- Module: 10.6.2.2"
-            echo "- Source validation: PASS"
-            echo "- Dependency resolution: PASS"
-            echo "- TypeScript validation: PASS"
-            echo "- Dependency graph: PASS"
+            echo "- Module: $MCP_MODULE"
+            echo "- Guard version: $GUARD_VERSION"
+            echo "- Current ref: $GITHUB_REF"
+            echo "- Legacy validation engine: RETIRED"
+            echo "- Production access: DISABLED"
             echo "- Deployment: NOT PERFORMED"
+            echo ""
+            echo "### Approved validation baseline"
+            echo ""
+            echo "- Branch: $SECURITY_BRANCH"
+            echo "- Target server: $TARGET_SERVER_VERSION"
+            echo "- Required HTTP tests: $TARGET_HTTP_TESTS"
+            echo "- Required MCP tests: $TARGET_MCP_TESTS"
+            echo "- Required total tests: $TARGET_TOTAL_TESTS"
+            echo "- Validation workflow: $VALIDATION_WORKFLOW"
+            echo ""
+            echo "### Execution result"
+            echo ""
+            echo "- Tests executed by guard: 0"
+            echo "- Validation status: NOT PERFORMED"
+            echo "- Legacy execution: BLOCKED"
+            echo "- Release authorization: NOT GRANTED"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "PASS: MCP Foundation validation completed"
+      # ======================================================
+      # 04. FAIL CLOSED
+      # ======================================================
+
+      - name: Block legacy validation execution
+        run: |
+          set -euo pipefail
+
+          echo "::error::Legacy MCP validation is retired. Run the unified validation from the approved security branch."
+
+          exit 1
+
+# ============================================================
+# END - WORKNELY MAIN VALIDATION WORKFLOW GUARD
+# Module 10.6.2.5.1.9.1.3
+# Legacy Validation Execution: BLOCKED
+# Production Deployment: DISABLED
+# ============================================================
