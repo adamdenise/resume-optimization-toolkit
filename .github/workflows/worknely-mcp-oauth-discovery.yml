@@ -1,10 +1,11 @@
 # ============================================================
 # WORKNELY MCP OAUTH DISCOVERY & JWKS COMPATIBILITY
-# Module: 10.6.2.5.1.9.2.3.1.2.1
-# Version: 1.0.1
+# Module: 10.6.2.5.1.9.2.3.1.2.3
+# Version: 1.0.2
 # Architecture: Read-Only OAuth Provider Audit
 # Baseline: 88/88 previously validated tests
 # Acceptance Controls: 32
+# Policy: Strict RFC 8414 + Scoped OIDC Exception
 # Production Deployment: BLOCKED
 # ============================================================
 
@@ -32,8 +33,8 @@ jobs:
     timeout-minutes: 10
 
     env:
-      MODULE: "10.6.2.5.1.9.2.3.1.2.1"
-      WORKFLOW_VERSION: "1.0.1"
+      MODULE: "10.6.2.5.1.9.2.3.1.2.3"
+      WORKFLOW_VERSION: "1.0.2"
       APPROVED_BRANCH: "security/mcp-production-readiness"
       BASELINE_COMMIT: "1c80ded308e852dcb3edddb5fd715b5571fb146e"
       BASELINE_TESTS: "88"
@@ -208,10 +209,10 @@ jobs:
             > "$REPORT_DIR/baseline.sha256"
 
       # ======================================================
-      # 04. MULTI-ENDPOINT READ-ONLY DISCOVERY
+      # 04. STRICT MULTI-ENDPOINT DISCOVERY
       # ======================================================
 
-      - name: Fetch OAuth OIDC and JWKS public metadata
+      - name: Fetch and normalize public discovery metadata
         id: discovery
         shell: bash
         run: |
@@ -267,6 +268,17 @@ jobs:
                   issuer +
                   "/.well-known/jwks.json"
               ),
+          }
+
+          mandatory_routes = {
+              "oauth_rfc8414",
+              "oidc_metadata",
+              "jwks",
+          }
+
+          optional_routes = {
+              "oauth_supabase",
+              "oidc_inserted",
           }
 
           class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -355,6 +367,8 @@ jobs:
                   "status": None,
                   "success": False,
                   "validated_document": False,
+                  "mandatory": name in mandatory_routes,
+                  "policy_status": "PENDING",
               }
 
               try:
@@ -365,7 +379,7 @@ jobs:
                           "Accept": "application/json",
                           "Accept-Encoding": "identity",
                           "User-Agent": (
-                              "Worknely-OAuth-Audit/1.0.1"
+                              "Worknely-OAuth-Audit/1.0.2"
                           ),
                       },
                   )
@@ -547,30 +561,35 @@ jobs:
                   f"{name} HTTP {entry['status']}"
               )
 
-          # Prefer the RFC 8414 endpoint.
-          # The provider-specific route is a diagnostic fallback.
-          # OIDC remains an independent discovery mechanism.
+          # ==================================================
+          # V1.0.2: STRICT DISCOVERY NORMALIZATION
+          # ==================================================
 
-          oauth_source = next(
-              (
-                  name for name in [
-                      "oauth_rfc8414",
-                      "oauth_supabase",
-                  ]
-                  if results[name]["success"]
-              ),
-              None,
+          def valid_route(name):
+              entry = results.get(name, {})
+
+              return (
+                  entry.get("status") == 200
+                  and entry.get("success") is True
+                  and entry.get("validated_document") is True
+                  and name in documents
+              )
+
+          mandatory_ready = all(
+              valid_route(name)
+              for name in mandatory_routes
           )
 
-          oidc_source = next(
-              (
-                  name for name in [
-                      "oidc_inserted",
-                      "oidc_metadata",
-                  ]
-                  if results[name]["success"]
-              ),
-              None,
+          oauth_source = (
+              "oauth_rfc8414"
+              if valid_route("oauth_rfc8414")
+              else None
+          )
+
+          oidc_source = (
+              "oidc_metadata"
+              if valid_route("oidc_metadata")
+              else None
           )
 
           if oauth_source:
@@ -585,46 +604,137 @@ jobs:
                   documents[oidc_source],
               )
 
-          # A failed standard route is recorded, never hidden.
-          # Only HTTP 404/410 are tolerated for unused routes.
-          # TLS errors, invalid JSON, redirects and unexpected
-          # HTTP failures require investigation.
+          exceptions = []
+          unexpected_failures = []
 
-          unexpected_failures = [
-              name for name, entry in results.items()
-              if (
-                  not entry["success"]
-                  and entry["status"] not in {404, 410}
+          for name, entry in results.items():
+
+              if valid_route(name):
+                  entry["policy_status"] = "PASS"
+                  continue
+
+              status = entry.get("status")
+
+              genuine_http_error = (
+                  entry.get("error_type") == "HTTPError"
               )
-          ]
+
+              expected_oidc_url = (
+                  base +
+                  "/.well-known/openid-configuration/auth/v1"
+              )
+
+              scoped_401 = (
+                  name == "oidc_inserted"
+                  and entry.get("url") == expected_oidc_url
+                  and entry.get("method") == "GET"
+                  and status == 401
+                  and genuine_http_error
+                  and mandatory_ready
+              )
+
+              optional_unavailable = (
+                  name in optional_routes
+                  and status in {404, 410}
+                  and genuine_http_error
+                  and mandatory_ready
+              )
+
+              if scoped_401:
+
+                  entry["policy_status"] = (
+                      "ACCEPTED_REDUNDANT_ROUTE_401"
+                  )
+
+                  exceptions.append({
+                      "route": name,
+                      "url": entry["url"],
+                      "http_status": 401,
+                      "policy": "OIDC_INSERTED_ONLY",
+                      "mandatory_routes_valid": True,
+                      "credentials_added": False,
+                      "metadata_counted_as_valid": False,
+                  })
+
+                  print(
+                      "NOTICE: Scoped HTTP 401 exception "
+                      "accepted for redundant OIDC route"
+                  )
+
+              elif optional_unavailable:
+
+                  entry["policy_status"] = (
+                      "ACCEPTED_OPTIONAL_UNAVAILABLE"
+                  )
+
+                  exceptions.append({
+                      "route": name,
+                      "url": entry["url"],
+                      "http_status": status,
+                      "policy": "OPTIONAL_ROUTE_UNAVAILABLE",
+                      "mandatory_routes_valid": True,
+                      "credentials_added": False,
+                      "metadata_counted_as_valid": False,
+                  })
+
+                  print(
+                      f"NOTICE: Optional route {name} "
+                      f"unavailable with HTTP {status}"
+                  )
+
+              else:
+
+                  entry["policy_status"] = "FAIL"
+
+                  unexpected_failures.append({
+                      "route": name,
+                      "http_status": status,
+                      "error_type": entry.get("error_type"),
+                  })
+
+                  print(
+                      f"FAIL: Blocking discovery failure "
+                      f"{name} HTTP {status}"
+                  )
+
+          policy_passed = (
+              mandatory_ready
+              and not unexpected_failures
+              and len(results) == 5
+          )
 
           selection = {
+              "policy_version": "1.0.2",
               "oauth_source": oauth_source,
               "oidc_source": oidc_source,
+              "rfc8414_required": True,
               "rfc8414_available": (
-                  results["oauth_rfc8414"]["success"]
+                  valid_route("oauth_rfc8414")
               ),
               "supabase_alternative_available": (
-                  results["oauth_supabase"]["success"]
+                  valid_route("oauth_supabase")
               ),
               "oidc_inserted_available": (
-                  results["oidc_inserted"]["success"]
+                  valid_route("oidc_inserted")
               ),
               "oidc_appended_available": (
-                  results["oidc_metadata"]["success"]
+                  valid_route("oidc_metadata")
               ),
               "oauth_document_available": bool(oauth_source),
               "oidc_document_available": bool(oidc_source),
-              "jwks_available": results["jwks"]["success"],
+              "jwks_available": valid_route("jwks"),
+              "mandatory_routes_valid": mandatory_ready,
+              "accepted_exceptions": exceptions,
               "unexpected_failures": unexpected_failures,
+              "discovery_policy_passed": policy_passed,
               "http_requests_attempted": len(results),
               "http_requests_successful": sum(
-                  entry["success"]
-                  for entry in results.values()
+                  valid_route(name)
+                  for name in results
               ),
               "standard_mcp_discovery_route_available": (
-                  results["oauth_rfc8414"]["success"]
-                  or bool(oidc_source)
+                  valid_route("oauth_rfc8414")
+                  or valid_route("oidc_metadata")
               ),
               "production_authorization": "BLOCKED",
           }
@@ -634,6 +744,7 @@ jobs:
 
           print(f"OAUTH_SOURCE: {oauth_source or 'NONE'}")
           print(f"OIDC_SOURCE: {oidc_source or 'NONE'}")
+
           print(
               "RFC8414_ROUTE_AVAILABLE: "
               f"{selection['rfc8414_available']}"
@@ -644,32 +755,34 @@ jobs:
               f"{selection['http_requests_successful']}/5"
           )
 
+          print(
+              "ACCEPTED_EXCEPTIONS: "
+              f"{len(exceptions)}"
+          )
+
+          print(
+              "BLOCKING_FAILURES: "
+              f"{len(unexpected_failures)}"
+          )
+
           print("PASS: GET requests only")
           print("PASS: TLS certificate verification enabled")
           print("PASS: Redirect following disabled")
           print("PASS: No credentials transmitted")
 
-          if unexpected_failures:
+          if not policy_passed:
               raise SystemExit(
-                  "FAIL: Unexpected discovery endpoint failure"
+                  "FAIL: Strict discovery acceptance policy"
               )
 
-          if not (
-              oauth_source
-              and oidc_source
-              and results["jwks"]["success"]
-          ):
-              raise SystemExit(
-                  "FAIL: Required discovery documents unavailable"
-              )
-
-          print("PASS: OAuth metadata available")
-          print("PASS: OIDC metadata available")
-          print("PASS: JWKS available")
+          print("PASS: Mandatory RFC 8414 metadata")
+          print("PASS: Mandatory OIDC standard metadata")
+          print("PASS: Mandatory JWKS metadata")
+          print("PASS: Scoped discovery exception policy")
           PY
 
       # ======================================================
-      # 05. METADATA VALIDATION AND FALSE-POSITIVE PROTECTION
+      # 05. METADATA VALIDATION
       # ======================================================
 
       - name: Validate OAuth and OIDC metadata
@@ -712,6 +825,11 @@ jobs:
               selection.get(
                   "oauth_document_available"
               ) is True
+              and selection.get(
+                  "rfc8414_available"
+              ) is True
+              and selection.get("oauth_source") ==
+              "oauth_rfc8414"
               and bool(oauth)
               and oauth.get("issuer") == issuer
           )
@@ -720,6 +838,8 @@ jobs:
               selection.get(
                   "oidc_document_available"
               ) is True
+              and selection.get("oidc_source") ==
+              "oidc_metadata"
               and bool(oidc)
               and oidc.get("issuer") == issuer
           )
@@ -737,22 +857,6 @@ jobs:
                   and bool(condition)
               )
 
-              checks.append({
-                  "id": identifier,
-                  "description": description,
-                  "passed": passed,
-                  "prerequisite_met": bool(prerequisite),
-                  "status": (
-                      "PASS"
-                      if passed
-                      else (
-                          "FAIL"
-                          if prerequisite
-                          else "BLOCKED"
-                      )
-                  ),
-              })
-
               status = (
                   "PASS"
                   if passed
@@ -762,6 +866,14 @@ jobs:
                       else "BLOCKED"
                   )
               )
+
+              checks.append({
+                  "id": identifier,
+                  "description": description,
+                  "passed": passed,
+                  "prerequisite_met": bool(prerequisite),
+                  "status": status,
+              })
 
               print(
                   f"{status}: {identifier} {description}"
@@ -876,8 +988,7 @@ jobs:
               oauth_ready,
           )
 
-          # V1.0.1: Missing metadata can never pass
-          # negative capability assertions.
+          # Missing metadata cannot pass negative checks.
 
           response_types_valid = (
               oauth_ready
@@ -981,9 +1092,6 @@ jobs:
               oauth_ready and oidc_ready,
           )
 
-          # Additional consistency control across every
-          # successfully retrieved discovery document.
-
           routes = [
               "oauth_rfc8414",
               "oauth_supabase",
@@ -996,7 +1104,13 @@ jobs:
           documents = {
               name: load(f"{name}.json")
               for name in routes
-              if http.get(name, {}).get("success") is True
+              if (
+                  http.get(name, {}).get("success") is True
+                  and http.get(name, {}).get(
+                      "validated_document"
+                  ) is True
+                  and http.get(name, {}).get("status") == 200
+              )
           }
 
           core_fields = [
@@ -1066,6 +1180,8 @@ jobs:
           consistency_ready = (
               oauth_ready
               and oidc_ready
+              and "oauth_rfc8414" in documents
+              and "oidc_metadata" in documents
               and len(documents) >= 2
           )
 
@@ -1216,8 +1332,6 @@ jobs:
 
           x = coordinate(selected.get("x"))
           y = coordinate(selected.get("y"))
-
-          # NIST P-256 curve parameters.
 
           p = int(
               "FFFFFFFF000000010000000000000000"
@@ -1436,6 +1550,11 @@ jobs:
               selection.get(
                   "oauth_document_available"
               ) is True
+              and selection.get(
+                  "rfc8414_available"
+              ) is True
+              and selection.get("oauth_source") ==
+              "oauth_rfc8414"
               and bool(metadata)
               and metadata.get("issuer") ==
               os.environ["PROJECT_URL"] + "/auth/v1"
@@ -1649,19 +1768,31 @@ jobs:
           jwks = load("jwks-validation.json")
           capabilities = load("oauth-capabilities.json")
 
+          def valid_route(name):
+              entry = http.get(name, {})
+
+              return (
+                  entry.get("status") == 200
+                  and entry.get("success") is True
+                  and entry.get("validated_document") is True
+                  and entry.get("policy_status") == "PASS"
+              )
+
           discovery_checks = {
               "DISCOVERY-01": (
-                  selection.get(
-                      "oauth_document_available"
-                  ) is True
+                  valid_route("oauth_rfc8414")
+                  and selection.get("oauth_source") ==
+                  "oauth_rfc8414"
+                  and selection.get("rfc8414_required") is True
               ),
               "DISCOVERY-02": (
-                  selection.get(
-                      "oidc_document_available"
-                  ) is True
+                  valid_route("oidc_metadata")
+                  and selection.get("oidc_source") ==
+                  "oidc_metadata"
               ),
               "DISCOVERY-03": (
-                  selection.get("jwks_available") is True
+                  valid_route("jwks")
+                  and selection.get("jwks_available") is True
               ),
           }
 
@@ -1746,6 +1877,127 @@ jobs:
               else 0
           )
 
+          # Independent verification of exception scope.
+
+          expected_routes = {
+              "oauth_rfc8414",
+              "oauth_supabase",
+              "oidc_inserted",
+              "oidc_metadata",
+              "jwks",
+          }
+
+          exceptions = selection.get(
+              "accepted_exceptions", []
+          )
+
+          base = os.environ["PROJECT_URL"]
+
+          exception_policy_valid = (
+              isinstance(exceptions, list)
+              and set(http) == expected_routes
+              and selection.get(
+                  "http_requests_attempted"
+              ) == 5
+              and http_passed == 3
+              and selection.get(
+                  "discovery_policy_passed"
+              ) is True
+              and selection.get(
+                  "mandatory_routes_valid"
+              ) is True
+              and selection.get(
+                  "unexpected_failures"
+              ) == []
+          )
+
+          seen_exception_routes = set()
+
+          if isinstance(exceptions, list):
+
+              for exception in exceptions:
+
+                  if not isinstance(exception, dict):
+                      exception_policy_valid = False
+                      continue
+
+                  route = exception.get("route")
+                  status = exception.get("http_status")
+
+                  if route not in {
+                      "oauth_supabase",
+                      "oidc_inserted",
+                  }:
+                      exception_policy_valid = False
+                      continue
+
+                  if route in seen_exception_routes:
+                      exception_policy_valid = False
+
+                  seen_exception_routes.add(route)
+
+                  entry = http.get(route, {})
+
+                  if not (
+                      entry.get("status") == status
+                      and entry.get("success") is False
+                      and entry.get(
+                          "validated_document"
+                      ) is False
+                      and entry.get("error_type") ==
+                      "HTTPError"
+                      and entry.get("method") == "GET"
+                      and exception.get(
+                          "mandatory_routes_valid"
+                      ) is True
+                      and exception.get(
+                          "credentials_added"
+                      ) is False
+                      and exception.get(
+                          "metadata_counted_as_valid"
+                      ) is False
+                  ):
+                      exception_policy_valid = False
+
+                  if status == 401:
+
+                      expected_url = (
+                          base +
+                          "/.well-known/openid-configuration/auth/v1"
+                      )
+
+                      if not (
+                          route == "oidc_inserted"
+                          and entry.get("url") == expected_url
+                          and exception.get("url") == expected_url
+                          and exception.get("policy") ==
+                          "OIDC_INSERTED_ONLY"
+                          and entry.get("policy_status") ==
+                          "ACCEPTED_REDUNDANT_ROUTE_401"
+                      ):
+                          exception_policy_valid = False
+
+                  elif status in {404, 410}:
+
+                      if not (
+                          exception.get("policy") ==
+                          "OPTIONAL_ROUTE_UNAVAILABLE"
+                          and entry.get("policy_status") ==
+                          "ACCEPTED_OPTIONAL_UNAVAILABLE"
+                      ):
+                          exception_policy_valid = False
+
+                  else:
+                      exception_policy_valid = False
+
+          for route in expected_routes:
+
+              if (
+                  not valid_route(route)
+                  and route not in seen_exception_routes
+              ):
+                  exception_policy_valid = False
+
           total_passed = (
               http_passed
               + metadata_passed
@@ -1762,6 +2014,9 @@ jobs:
                   os.environ["WORKFLOW_VERSION"],
               "commit": os.environ["GITHUB_SHA"],
               "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ.get(
+                  "GITHUB_RUN_ATTEMPT", "1"
+              ),
               "mode": "READ_ONLY",
               "baseline": {
                   "previously_validated": 88,
@@ -1783,6 +2038,9 @@ jobs:
                       ),
                   "routes": http,
                   "selection": selection,
+                  "exception_policy_valid":
+                      exception_policy_valid,
+                  "accepted_exceptions": exceptions,
               },
               "metadata": {
                   "expected": 17,
@@ -1829,8 +2087,18 @@ jobs:
               )
 
               output.write(
+                  "exception_policy_valid="
+                  f"{str(exception_policy_valid).lower()}\n"
+              )
+
+              output.write(
                   "rfc8414_available="
-                  f"{str(selection.get('rfc8414_available', False)).lower()}\n"
+                  f"{str(discovery_checks['DISCOVERY-01']).lower()}\n"
+              )
+
+              output.write(
+                  "accepted_exceptions="
+                  f"{len(seen_exception_routes)}\n"
               )
 
               output.write(
@@ -1857,6 +2125,11 @@ jobs:
               f"{jwks_inventory_ok}"
           )
 
+          print(
+              "EXCEPTION_POLICY_VALID: "
+              f"{exception_policy_valid}"
+          )
+
           print("PREVIOUS BASELINE: 88/88")
           print("BASELINE TESTS RERUN: NO")
           print("PRODUCTION AUTHORIZATION: NOT GRANTED")
@@ -1864,9 +2137,10 @@ jobs:
           if not (
               metadata_inventory_ok
               and jwks_inventory_ok
+              and exception_policy_valid
           ):
               raise SystemExit(
-                  "FAIL: Incomplete audit control inventory"
+                  "FAIL: Audit inventory or exception policy"
               )
           PY
 
@@ -1879,7 +2153,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: worknely-mcp-oauth-discovery-v1.0.1
+          name: worknely-mcp-oauth-discovery-v1.0.2
           path: oauth-discovery-report/
           if-no-files-found: error
           retention-days: 7
@@ -1888,7 +2162,7 @@ jobs:
       # 11. FAIL-CLOSED DISCOVERY GATE
       # ======================================================
 
-      - name: Evaluate OAuth discovery acceptance gate
+      - name: Evaluate strict OAuth discovery acceptance gate
         id: gate
         if: always()
         shell: bash
@@ -1904,6 +2178,8 @@ jobs:
           EVIDENCE: ${{ steps.evidence.outcome }}
           PASSED: ${{ steps.report.outputs.passed }}
           INVENTORY_VALID: ${{ steps.report.outputs.inventory_valid }}
+          EXCEPTION_POLICY_VALID: ${{ steps.report.outputs.exception_policy_valid }}
+          RFC8414_AVAILABLE: ${{ steps.report.outputs.rfc8414_available }}
         run: |
           set -euo pipefail
 
@@ -1940,8 +2216,20 @@ jobs:
             exit 1
           fi
 
+          if [ "$RFC8414_AVAILABLE" != "true" ]; then
+            echo "FAIL: Mandatory RFC 8414 route unavailable"
+            exit 1
+          fi
+
+          if [ "$EXCEPTION_POLICY_VALID" != "true" ]; then
+            echo "FAIL: Invalid discovery exception policy"
+            exit 1
+          fi
+
           echo "PASS: OAuth discovery acceptance gate"
           echo "PASS: 32/32 audit checks"
+          echo "PASS: Mandatory RFC 8414 discovery"
+          echo "PASS: Scoped OIDC exception policy"
           echo "PASS: Baseline integrity"
           echo "OAUTH PROVIDER APPROVAL: PENDING"
           echo "PRODUCTION AUTHORIZATION: NOT GRANTED"
@@ -1962,11 +2250,13 @@ jobs:
           METADATA: ${{ steps.metadata.outcome }}
           JWKS: ${{ steps.jwks.outcome }}
           RFC8414_AVAILABLE: ${{ steps.report.outputs.rfc8414_available }}
+          EXCEPTION_POLICY_VALID: ${{ steps.report.outputs.exception_policy_valid }}
+          ACCEPTED_EXCEPTIONS: ${{ steps.report.outputs.accepted_exceptions }}
           OAUTH_SOURCE: ${{ steps.report.outputs.oauth_source }}
           OIDC_SOURCE: ${{ steps.report.outputs.oidc_source }}
         run: |
           {
-            echo "# Worknely OAuth Discovery V1.0.1"
+            echo "# Worknely OAuth Discovery V1.0.2"
             echo ""
             echo "| Control | Result |"
             echo "|---|---|"
@@ -1976,20 +2266,25 @@ jobs:
             echo "| HTTP discovery | $DISCOVERY |"
             echo "| OAuth metadata | $METADATA |"
             echo "| JWKS validation | $JWKS |"
-            echo "| RFC 8414 route available | ${RFC8414_AVAILABLE:-unknown} |"
+            echo "| RFC 8414 mandatory route | ${RFC8414_AVAILABLE:-unknown} |"
             echo "| Selected OAuth route | ${OAUTH_SOURCE:-NONE} |"
             echo "| Selected OIDC route | ${OIDC_SOURCE:-NONE} |"
+            echo "| Exception policy valid | ${EXCEPTION_POLICY_VALID:-unknown} |"
+            echo "| Accepted optional exceptions | ${ACCEPTED_EXCEPTIONS:-0} |"
             echo "| Audit checks | ${PASSED:-0}/32 |"
             echo "| Discovery gate | $GATE |"
             echo ""
-            echo "## Discovery compatibility"
+            echo "## Strict discovery policy"
             echo ""
-            echo "- RFC 8414 path insertion tested"
-            echo "- Supabase OAuth alternative tested"
-            echo "- OIDC path insertion tested"
-            echo "- OIDC path appending tested"
-            echo "- JWKS endpoint tested"
-            echo "- Metadata consistency checked"
+            echo "- RFC 8414 metadata is mandatory"
+            echo "- Standard OIDC metadata is mandatory"
+            echo "- JWKS metadata is mandatory"
+            echo "- HTTP 401 exception restricted to redundant OIDC inserted route"
+            echo "- Optional HTTP 404 and 410 accepted only with valid mandatory routes"
+            echo "- No general HTTP 401 bypass"
+            echo "- No API key added"
+            echo "- Exceptions are not counted as successful metadata responses"
+            echo "- Metadata consistency remains mandatory"
             echo "- Missing metadata cannot pass negative checks"
             echo ""
             echo "## Pending production requirements"
@@ -2017,5 +2312,5 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
 # ============================================================
-# END - WORKNELY MCP OAUTH DISCOVERY V1.0.1
+# END - WORKNELY MCP OAUTH DISCOVERY V1.0.2
 # ============================================================
