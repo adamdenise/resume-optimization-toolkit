@@ -1,8 +1,8 @@
 
 # ============================================================
-# WORKNELY MODULE 10.6.2.5.1.9.2.2.1
+# WORKNELY MODULE 10.6.2.5.1.9.2.2.2
 # Edge Runtime Startup Diagnostics
-# Version: 1.0.1
+# Version: 1.0.2
 # Target MCP Server: 0.1.3
 # Regression Tests: 70
 # Edge Runtime Tests: 18
@@ -36,8 +36,8 @@ jobs:
         shell: bash
 
     env:
-      MCP_MODULE: "10.6.2.5.1.9.2.2.1"
-      WORKFLOW_VERSION: "1.0.1"
+      MCP_MODULE: "10.6.2.5.1.9.2.2.2"
+      WORKFLOW_VERSION: "1.0.2"
       MCP_SERVER_VERSION: "0.1.3"
       MCP_SDK_VERSION: "1.32.2"
       HONO_NODE_VERSION: "2.1.8"
@@ -410,6 +410,21 @@ jobs:
 
           supabase init
 
+          supabase config convert --help
+          supabase config validate --help
+
+          test -s supabase/config.jsonc
+          test ! -e supabase/config.toml
+          test ! -e supabase/config.json
+
+          supabase config convert --to toml
+
+          test -s supabase/config.toml
+          test ! -e supabase/config.jsonc
+          test ! -e supabase/config.json
+
+          echo "PASS: JSONC converted to active TOML configuration"
+
           mkdir -p supabase/functions/worknely-mcp
 
           for file in \
@@ -449,6 +464,8 @@ jobs:
 
           print("PASS: Local-only runtime configuration")
           PY
+
+          supabase config validate
 
           echo "PASS: Isolated local project prepared"
 
@@ -876,7 +893,7 @@ jobs:
                   "capabilities": {},
                   "clientInfo": {
                       "name": "worknely-local-runtime-qa",
-                      "version": "1.0.1"
+                      "version": "1.0.2"
                   }
               }
           )
@@ -1622,7 +1639,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: worknely-mcp-runtime-readiness-v1.0.1
+          name: worknely-mcp-runtime-readiness-v1.0.2
           path: ${{ runner.temp }}/worknely-readiness-report/
           retention-days: 7
           if-no-files-found: error
@@ -1762,8 +1779,8 @@ jobs:
 
 # ============================================================
 # END - WORKNELY EDGE RUNTIME STARTUP DIAGNOSTICS
-# Module: 10.6.2.5.1.9.2.2.1
-# Version: 1.0.1
+# Module: 10.6.2.5.1.9.2.2.2
+# Version: 1.0.2
 # Expected HTTP Tests: 35
 # Expected MCP Tests: 35
 # Expected Edge Tests: 18
