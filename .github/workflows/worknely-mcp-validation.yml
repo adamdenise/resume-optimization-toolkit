@@ -1,8 +1,11 @@
 
 # ============================================================
-# WORKNELY MODULE 10.6.2.5.1.7.1
-# Unified MCP Security Validation
+# WORKNELY MODULE 10.6.2.5.1.7.3
+# Unified MCP Security & Runtime Validation
 # Server Version: 0.1.3
+# HTTP Runtime Test Suite: 1.0.0
+# Expected HTTP Tests: 35
+# Production Access: DISABLED
 # Deployment: DISABLED
 # ============================================================
 
@@ -34,8 +37,15 @@ jobs:
       MCP_SERVER_VERSION: "0.1.3"
       MCP_SDK_VERSION: "1.32.2"
       HONO_NODE_VERSION: "2.1.8"
+      MCP_HTTP_TEST_FILE: http-security_test.ts
+      MCP_EXPECTED_HTTP_TESTS: "35"
+      NO_COLOR: "1"
 
     steps:
+
+      # ======================================================
+      # 01. SECURITY BRANCH
+      # ======================================================
 
       - name: Verify security branch
         run: |
@@ -46,10 +56,18 @@ jobs:
 
           echo "PASS: Security branch"
 
+      # ======================================================
+      # 02. CHECKOUT
+      # ======================================================
+
       - name: Checkout Worknely
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      # ======================================================
+      # 03. DENO RUNTIME
+      # ======================================================
 
       - name: Setup Deno
         uses: denoland/setup-deno@v2
@@ -65,6 +83,10 @@ jobs:
           deno --version | grep -Eq '^deno 2\.9\.8([[:space:]]|$)'
 
           echo "PASS: Deno runtime"
+
+      # ======================================================
+      # 04. MCP FOUNDATION
+      # ======================================================
 
       - name: Verify MCP foundation source
         run: |
@@ -95,6 +117,10 @@ jobs:
           fi
 
           echo "PASS: MCP foundation source checks"
+
+      # ======================================================
+      # 05. HTTP SECURITY CONTROLS
+      # ======================================================
 
       - name: Verify HTTP security controls
         run: |
@@ -143,6 +169,10 @@ jobs:
 
           echo "PASS: HTTP security source checks"
 
+      # ======================================================
+      # 06. CAREER INTELLIGENCE ROADMAP
+      # ======================================================
+
       - name: Verify Career Intelligence roadmap
         run: |
           set -euo pipefail
@@ -164,6 +194,63 @@ jobs:
             echo "PASS: Planned tool retained: $TOOL"
 
           done
+
+      # ======================================================
+      # 07. HTTP RUNTIME TEST SUITE INTEGRITY
+      # ======================================================
+
+      - name: Verify HTTP runtime test suite
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          test -s "$MCP_HTTP_TEST_FILE"
+
+          grep -Fq '10.6.2.5.1.7.2' "$MCP_HTTP_TEST_FILE"
+
+          grep -Fq \
+            'import { handleRequest } from "./index.ts";' \
+            "$MCP_HTTP_TEST_FILE"
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          path = Path(os.environ["MCP_HTTP_TEST_FILE"])
+          expected_count = int(
+              os.environ["MCP_EXPECTED_HTTP_TESTS"]
+          )
+
+          source = path.read_text(encoding="utf-8")
+
+          tests = re.findall(
+              r'Deno\.test\(\s*"HTTP-(\d{2}):',
+              source
+          )
+
+          expected = [
+              f"{number:02d}"
+              for number in range(1, expected_count + 1)
+          ]
+
+          if sorted(tests) != expected:
+              raise SystemExit(
+                  f"FAIL: Invalid HTTP test inventory: {tests}"
+              )
+
+          for number in tests:
+              print(f"PASS: HTTP-{number} registered")
+
+          print(
+              f"PASS: {len(tests)}/{expected_count} "
+              "HTTP runtime tests registered"
+          )
+          PY
+
+      # ======================================================
+      # 08. FROZEN DEPENDENCY CONFIGURATION
+      # ======================================================
 
       - name: Verify dependency configuration
         working-directory: supabase/functions/worknely-mcp
@@ -201,8 +288,17 @@ jobs:
           print("PASS: Frozen dependency configuration")
           PY
 
-          sha256sum index.ts deno.lock deno.json package.json \
+          sha256sum \
+            index.ts \
+            deno.lock \
+            deno.json \
+            package.json \
+            "$MCP_HTTP_TEST_FILE" \
             > "$RUNNER_TEMP/worknely-lock.sha256"
+
+      # ======================================================
+      # 09. FROZEN DEPENDENCY RESOLUTION
+      # ======================================================
 
       - name: Resolve frozen MCP dependencies
         working-directory: supabase/functions/worknely-mcp
@@ -213,9 +309,14 @@ jobs:
             --config=deno.json \
             --lock=deno.lock \
             --frozen \
-            index.ts
+            index.ts \
+            "$MCP_HTTP_TEST_FILE"
 
           echo "PASS: Frozen MCP dependency resolution"
+
+      # ======================================================
+      # 10. TYPESCRIPT VALIDATION
+      # ======================================================
 
       - name: Validate TypeScript
         working-directory: supabase/functions/worknely-mcp
@@ -229,6 +330,18 @@ jobs:
             index.ts
 
           echo "PASS: MCP TypeScript validation"
+
+          deno check \
+            --config=deno.json \
+            --lock=deno.lock \
+            --frozen \
+            "$MCP_HTTP_TEST_FILE"
+
+          echo "PASS: HTTP runtime test TypeScript validation"
+
+      # ======================================================
+      # 11. DEPENDENCY GRAPH
+      # ======================================================
 
       - name: Verify dependency graph
         working-directory: supabase/functions/worknely-mcp
@@ -246,6 +359,10 @@ jobs:
           test -s "$RUNNER_TEMP/worknely-mcp-dependencies.json"
 
           echo "PASS: Dependency graph generated"
+
+      # ======================================================
+      # 12. RESOLVED DEPENDENCY VERSIONS
+      # ======================================================
 
       - name: Verify resolved dependency versions
         working-directory: supabase/functions/worknely-mcp
@@ -295,6 +412,10 @@ jobs:
           print("PASS: Resolved dependency versions")
           PY
 
+      # ======================================================
+      # 13. DEPENDENCY SECURITY AUDIT
+      # ======================================================
+
       - name: Run frozen dependency security audit
         id: security_audit
         working-directory: supabase/functions/worknely-mcp
@@ -305,6 +426,164 @@ jobs:
             2>&1 | tee "$RUNNER_TEMP/worknely-mcp-audit.txt"
 
           echo "PASS: Dependency vulnerability audit"
+
+      # ======================================================
+      # 14. HTTP RUNTIME SECURITY TESTS
+      # ======================================================
+
+      - name: Execute HTTP runtime security tests
+        id: http_runtime_tests
+        timeout-minutes: 3
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          echo "Starting Worknely HTTP Runtime Security Tests"
+          echo "Target version: $MCP_SERVER_VERSION"
+          echo "Expected tests: $MCP_EXPECTED_HTTP_TESTS"
+          echo "Production access: DISABLED"
+
+          deno test \
+            --config=deno.json \
+            --lock=deno.lock \
+            --frozen \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --junit-path="$RUNNER_TEMP/worknely-http-tests.xml" \
+            "$MCP_HTTP_TEST_FILE" \
+            2>&1 | tee "$RUNNER_TEMP/worknely-http-tests.txt"
+
+          echo "PASS: HTTP runtime test execution"
+
+      # ======================================================
+      # 15. HTTP TEST RESULT VERIFICATION
+      # ======================================================
+
+      - name: Verify HTTP runtime test results
+        id: http_test_results
+        if: ${{ always() && steps.http_runtime_tests.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          import json
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          expected = int(
+              os.environ["MCP_EXPECTED_HTTP_TESTS"]
+          )
+
+          report = temp / "worknely-http-tests.xml"
+
+          if not report.is_file():
+              raise SystemExit(
+                  "FAIL: Missing HTTP runtime test report"
+              )
+
+          root = ET.parse(report).getroot()
+
+          cases = list(root.iter("testcase"))
+
+          failed = [
+              case for case in cases
+              if case.find("failure") is not None
+              or case.find("error") is not None
+          ]
+
+          skipped = [
+              case for case in cases
+              if case.find("skipped") is not None
+          ]
+
+          passed = len(cases) - len(failed) - len(skipped)
+
+          identifiers = []
+
+          for case in cases:
+
+              name = case.attrib.get("name", "")
+              match = re.search(r"HTTP-(\d{2}):", name)
+
+              if match:
+                  identifiers.append(match.group(1))
+
+              if case in failed:
+                  print(f"FAIL: {name}")
+              elif case in skipped:
+                  print(f"SKIP: {name}")
+              else:
+                  print(f"PASS: {name}")
+
+          expected_ids = [
+              f"{number:02d}"
+              for number in range(1, expected + 1)
+          ]
+
+          inventory_valid = (
+              sorted(identifiers) == expected_ids
+          )
+
+          results = {
+              "module": "10.6.2.5.1.7.3",
+              "server_version": os.environ[
+                  "MCP_SERVER_VERSION"
+              ],
+              "expected": expected,
+              "executed": len(cases),
+              "passed": passed,
+              "failed": len(failed),
+              "skipped": len(skipped),
+              "inventory_valid": inventory_valid
+          }
+
+          summary = temp / "worknely-http-results.json"
+
+          summary.write_text(
+              json.dumps(results, indent=2),
+              encoding="utf-8"
+          )
+
+          print(json.dumps(results, indent=2))
+
+          with open(
+              os.environ["GITHUB_OUTPUT"],
+              "a",
+              encoding="utf-8"
+          ) as output:
+
+              output.write(f"executed={len(cases)}\n")
+              output.write(f"passed={passed}\n")
+              output.write(f"failed={len(failed)}\n")
+              output.write(f"skipped={len(skipped)}\n")
+
+          if (
+              len(cases) != expected
+              or passed != expected
+              or failed
+              or skipped
+              or not inventory_valid
+          ):
+              raise SystemExit(
+                  "FAIL: HTTP runtime security gate"
+              )
+
+          print(
+              f"PASS: {passed}/{expected} "
+              "HTTP runtime security tests"
+          )
+          PY
+
+      # ======================================================
+      # 16. SOURCE AND DEPENDENCY INTEGRITY
+      # ======================================================
 
       - name: Verify source and dependency integrity
         if: always()
@@ -317,9 +596,18 @@ jobs:
           sha256sum -c "$RUNNER_TEMP/worknely-lock.sha256"
 
           git diff --exit-code -- \
-            index.ts deno.lock deno.json package.json
+            index.ts \
+            deno.lock \
+            deno.json \
+            package.json \
+            "$MCP_HTTP_TEST_FILE"
 
           echo "PASS: Source and dependency integrity"
+          echo "PASS: HTTP runtime test suite integrity"
+
+      # ======================================================
+      # 17. VALIDATION ARTIFACTS
+      # ======================================================
 
       - name: Upload validation artifacts
         if: always()
@@ -332,6 +620,10 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      # ======================================================
+      # 18. SECURITY AUDIT ARTIFACTS
+      # ======================================================
+
       - name: Upload security audit report
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -343,20 +635,71 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      # ======================================================
+      # 19. HTTP RUNTIME TEST ARTIFACTS
+      # ======================================================
+
+      - name: Upload HTTP runtime security reports
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: worknely-mcp-http-runtime-security
+          path: |
+            ${{ runner.temp }}/worknely-http-tests.txt
+            ${{ runner.temp }}/worknely-http-tests.xml
+            ${{ runner.temp }}/worknely-http-results.json
+          retention-days: 7
+          if-no-files-found: warn
+
+      # ======================================================
+      # 20. SECURITY VALIDATION SUMMARY
+      # ======================================================
+
       - name: MCP security validation summary
         if: always()
+        env:
+          AUDIT_OUTCOME: ${{ steps.security_audit.outcome }}
+          HTTP_OUTCOME: ${{ steps.http_runtime_tests.outcome }}
+          HTTP_RESULTS_OUTCOME: ${{ steps.http_test_results.outcome }}
+          HTTP_EXECUTED: ${{ steps.http_test_results.outputs.executed }}
+          HTTP_PASSED: ${{ steps.http_test_results.outputs.passed }}
+          HTTP_FAILED: ${{ steps.http_test_results.outputs.failed }}
+          HTTP_SKIPPED: ${{ steps.http_test_results.outputs.skipped }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           {
             echo "## Worknely MCP Security Validation"
             echo ""
-            echo "- Module: 10.6.2.5.1.7.1"
+            echo "- Module: 10.6.2.5.1.7.3"
             echo "- Server version: $MCP_SERVER_VERSION"
             echo "- MCP SDK: $MCP_SDK_VERSION"
             echo "- Hono Node Server: $HONO_NODE_VERSION"
             echo "- Frozen Lockfile: REQUIRED"
-            echo "- Audit outcome: ${{ steps.security_audit.outcome }}"
-            echo "- Job status: ${{ job.status }}"
-            echo "- HTTP runtime tests: PENDING"
+            echo "- Audit outcome: $AUDIT_OUTCOME"
+            echo ""
+            echo "### HTTP Runtime Security"
+            echo ""
+            echo "- Expected tests: $MCP_EXPECTED_HTTP_TESTS"
+            echo "- Executed: ${HTTP_EXECUTED:-NOT AVAILABLE}"
+            echo "- Passed: ${HTTP_PASSED:-NOT AVAILABLE}"
+            echo "- Failed: ${HTTP_FAILED:-NOT AVAILABLE}"
+            echo "- Skipped: ${HTTP_SKIPPED:-NOT AVAILABLE}"
+            echo "- Execution outcome: $HTTP_OUTCOME"
+            echo "- Result verification: $HTTP_RESULTS_OUTCOME"
+            echo ""
+            echo "### Release Status"
+            echo ""
+            echo "- Job status: $JOB_STATUS"
             echo "- Protocol tests: PENDING"
+            echo "- Release Security Gate: PENDING"
+            echo "- Production access: DISABLED"
             echo "- Deployment: NOT PERFORMED"
           } >> "$GITHUB_STEP_SUMMARY"
+
+# ============================================================
+# END - WORKNELY MCP SECURITY VALIDATION
+# Module 10.6.2.5.1.7.3
+# Server Version: 0.1.3
+# Expected HTTP Runtime Tests: 35
+# Production Deployment: DISABLED
+# ============================================================
