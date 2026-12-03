@@ -1,7 +1,10 @@
 # ============================================================
 # WORKNELY MCP PROTECTED RESOURCE METADATA VALIDATION
 # Module: 10.6.2.5.1.9.2.3.3
-# Version: 1.0.0
+# Remediation: 10.6.2.5.1.9.2.3.3.2
+# Workflow Version: 1.0.1
+# Metadata Engine Version: 1.0.0
+# Metadata Test Version: 1.0.1
 # Standards: RFC 9728 / MCP 2025-11-25
 # Historical validated controls: 160
 # New metadata tests: 40
@@ -50,7 +53,7 @@ env:
 
   METADATA_SHA: e3b87d1dceeed886cc1b8963c8fce87f045eaa63
 
-  METADATA_TEST_SHA: 2fa1109d9600e12f8dd39b9f98ba2eae153d0901
+  METADATA_TEST_SHA: f258701c229d8dae20f60223130cb73f04b02858
 
   REPORT_DIR: reports/worknely-auth-metadata
 
@@ -275,6 +278,7 @@ jobs:
 
       # ======================================================
       # 07. VERIFY EXACT SOURCE HASHES
+      # Updated metadata test SHA for V1.0.1
       # ======================================================
 
       - name: Verify approved metadata source hashes
@@ -308,6 +312,7 @@ jobs:
             > "$REPORT_DIR/auth-metadata-source.sha256"
 
           echo "PASS: Approved source hashes verified"
+          echo "PASS: Metadata test V1.0.1 hash verified"
 
       # ======================================================
       # 08. STATIC METADATA SECURITY CONTROLS
@@ -442,12 +447,18 @@ jobs:
                   "Unexpected metadata test dependencies"
               )
 
+          if "as unknown as WorknelyScope[]" not in tests:
+              raise SystemExit(
+                  "Required TS2352 remediation missing"
+              )
+
           print(
               f"PASS: {len(required)} static security markers"
           )
 
           print("PASS: Approved local dependencies only")
           print("PASS: No prohibited runtime operations")
+          print("PASS: TS2352 remediation marker verified")
           PY
 
       # ======================================================
@@ -783,7 +794,12 @@ jobs:
           report = {
               "project": "Worknely",
               "module": "10.6.2.5.1.9.2.3.3",
-              "version": "1.0.0",
+              "remediation_module": "10.6.2.5.1.9.2.3.3.2",
+              "version": "1.0.1",
+              "metadata_engine_version": "1.0.0",
+              "metadata_test_version": "1.0.1",
+              "metadata_test_sha": os.environ["METADATA_TEST_SHA"],
+              "typescript_ts2352_remediation": "PASS",
               "standards": [
                   "RFC 9728",
                   "MCP 2025-11-25"
@@ -836,7 +852,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: worknely-mcp-auth-metadata-v1.0.0
+          name: worknely-mcp-auth-metadata-v1.0.1
           path: reports/worknely-auth-metadata/
           if-no-files-found: warn
           retention-days: 7
@@ -882,10 +898,14 @@ jobs:
             "$REPORT_DIR/protected-resource-metadata-report.json"
 
           {
-            echo "# Worknely Protected Resource Metadata V1.0.0"
+            echo "# Worknely Protected Resource Metadata V1.0.1"
             echo ""
             echo "| Security control | Result |"
             echo "|---|---|"
+            echo "| Metadata engine version | 1.0.0 |"
+            echo "| Metadata test version | 1.0.1 |"
+            echo "| TS2352 remediation | PASS |"
+            echo "| Metadata test source hash | PASS |"
             echo "| Historical baseline | 160/160 |"
             echo "| Baseline source integrity | PASS |"
             echo "| Historical controls not rerun | 120 |"
@@ -909,8 +929,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           echo "=============================================="
-          echo "WORKNELY PROTECTED RESOURCE METADATA V1.0.0"
+          echo "WORKNELY PROTECTED RESOURCE METADATA V1.0.1"
           echo "=============================================="
+          echo "TS2352 remediation: PASS"
+          echo "Metadata test source hash: PASS"
           echo "Historical baseline: 160/160"
           echo "Baseline integrity: PASS"
           echo "Authentication regression tests: 40/40"
@@ -923,7 +945,10 @@ jobs:
           echo "=============================================="
 
 # ============================================================
-# END - PROTECTED RESOURCE METADATA VALIDATION V1.0.0
+# END - PROTECTED RESOURCE METADATA VALIDATION V1.0.1
+# Updated metadata test SHA.
+# TS2352 remediation verification.
+# All original security gates preserved.
 # No token issuance.
 # No Supabase requests.
 # No database changes.
