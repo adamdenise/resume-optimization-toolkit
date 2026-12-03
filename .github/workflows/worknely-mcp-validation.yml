@@ -1,6 +1,9 @@
+
 # ============================================================
-# WORKNELY MODULE 10.6.2.2
-# MCP Dependency & Source Validation
+# WORKNELY MODULE 10.6.2.5.1.4
+# MCP Dependency & Source Security Validation
+# Version: 0.1.2
+# Deployment: DISABLED
 # ============================================================
 
 name: Worknely MCP Validation
@@ -26,6 +29,11 @@ jobs:
       run:
         shell: bash
 
+    env:
+      MCP_DIR: supabase/functions/worknely-mcp
+      MCP_SDK_VERSION: "1.32.2"
+      HONO_NODE_VERSION: "2.1.8"
+
     steps:
 
       - name: Checkout Worknely
@@ -36,70 +44,178 @@ jobs:
       - name: Setup Deno
         uses: denoland/setup-deno@v2
         with:
-          deno-version: v2.x
+          deno-version: v2.9.8
 
       - name: Verify Deno runtime
         run: |
           set -euo pipefail
+
           deno --version
+
+          deno --version | grep -Eq '^deno 2\.9\.8([[:space:]]|$)'
+
+          echo "PASS: Deno runtime"
 
       - name: Verify MCP source
         run: |
           set -euo pipefail
 
-          FILE="supabase/functions/worknely-mcp/index.ts"
+          FILE="$MCP_DIR/index.ts"
 
           test -s "$FILE"
 
           grep -Fq '10.6.2.1' "$FILE"
-          grep -Fq '1.25.3/server/mcp.js' "$FILE"
+          grep -Fq '10.6.2.5.1.2' "$FILE"
+          grep -Fq 'version: "0.1.2"' "$FILE"
+
+          grep -Fq "${MCP_SDK_VERSION}/server/mcp.js" "$FILE"
+          grep -Fq "${MCP_SDK_VERSION}/server/webStandardStreamableHttp.js" "$FILE"
+
           grep -Fq 'WebStandardStreamableHTTPServerTransport' "$FILE"
           grep -Fq 'worknely_get_capabilities' "$FILE"
           grep -Fq 'sessionIdGenerator: undefined' "$FILE"
           grep -Fq 'enableJsonResponse: true' "$FILE"
           grep -Fq 'maxBodyBytes: 16384' "$FILE"
 
+          if grep -Fq 'sdk@1.25.3' "$FILE"; then
+            echo "FAIL: Legacy vulnerable SDK detected"
+            exit 1
+          fi
+
           echo "PASS: MCP foundation source checks"
 
+      - name: Verify dependency configuration
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          test -s package.json
+          test -s deno.json
+
+          python3 - <<'PY'
+          import json
+          import os
+
+          with open("package.json") as f:
+              package = json.load(f)
+
+          with open("deno.json") as f:
+              config = json.load(f)
+
+          assert package["private"] is True
+
+          assert package["dependencies"][
+              "@modelcontextprotocol/sdk"
+          ] == os.environ["MCP_SDK_VERSION"]
+
+          assert package["overrides"][
+              "@hono/node-server"
+          ] == os.environ["HONO_NODE_VERSION"]
+
+          assert config["nodeModulesDir"] == "auto"
+          assert config["lock"]["path"] == "./deno.lock"
+
+          print("PASS: Dependency configuration")
+          PY
+
       - name: Resolve MCP dependencies
+        working-directory: supabase/functions/worknely-mcp
         run: |
           set -euo pipefail
 
           deno cache \
-            --lock="$RUNNER_TEMP/worknely-mcp.lock" \
-            supabase/functions/worknely-mcp/index.ts
+            --config=deno.json \
+            --lock=deno.lock \
+            index.ts
+
+          test -s deno.lock
 
           echo "PASS: MCP dependency resolution"
 
       - name: Validate TypeScript
+        working-directory: supabase/functions/worknely-mcp
         run: |
           set -euo pipefail
 
           deno check \
-            --lock="$RUNNER_TEMP/worknely-mcp.lock" \
+            --config=deno.json \
+            --lock=deno.lock \
             --frozen \
-            supabase/functions/worknely-mcp/index.ts
+            index.ts
 
           echo "PASS: MCP TypeScript validation"
 
       - name: Verify dependency graph
+        working-directory: supabase/functions/worknely-mcp
         run: |
           set -euo pipefail
 
-          deno info --json \
-            supabase/functions/worknely-mcp/index.ts \
+          deno info \
+            --config=deno.json \
+            --lock=deno.lock \
+            --frozen \
+            --json \
+            index.ts \
             > "$RUNNER_TEMP/worknely-mcp-dependencies.json"
 
           test -s "$RUNNER_TEMP/worknely-mcp-dependencies.json"
 
           echo "PASS: Dependency graph generated"
 
+      - name: Verify resolved dependency versions
+        working-directory: supabase/functions/worknely-mcp
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+
+          with open("deno.lock") as f:
+              lock = json.load(f)
+
+          npm = lock.get("npm", {})
+
+          if not npm:
+              raise SystemExit("FAIL: Missing npm dependency graph")
+
+          expected = {
+              "@modelcontextprotocol/sdk": os.environ["MCP_SDK_VERSION"],
+              "@hono/node-server": os.environ["HONO_NODE_VERSION"]
+          }
+
+          for package, version in expected.items():
+
+              matches = [
+                  key for key in npm
+                  if key.startswith(package + "@")
+              ]
+
+              if not matches:
+                  raise SystemExit(
+                      f"FAIL: Missing dependency {package}"
+                  )
+
+              for key in matches:
+
+                  resolved = key[len(package) + 1:].split("_", 1)[0]
+
+                  if resolved != version:
+                      raise SystemExit(
+                          f"FAIL: Unexpected dependency {key}"
+                      )
+
+                  print(f"PASS: {key}")
+
+          print("PASS: Resolved dependency versions")
+          PY
+
       - name: Upload validation artifacts
         uses: actions/upload-artifact@v7.0.2
         with:
           name: worknely-mcp-validation
           path: |
-            ${{ runner.temp }}/worknely-mcp.lock
+            supabase/functions/worknely-mcp/deno.lock
             ${{ runner.temp }}/worknely-mcp-dependencies.json
           retention-days: 7
           if-no-files-found: error
@@ -107,14 +223,19 @@ jobs:
       - name: MCP validation summary
         run: |
           {
-            echo "## Worknely MCP Validation"
+            echo "## Worknely MCP Security Validation"
             echo ""
-            echo "- Module: 10.6.2.2"
+            echo "- Module: 10.6.2.5.1.4"
+            echo "- Server version: 0.1.2"
+            echo "- MCP SDK: $MCP_SDK_VERSION"
+            echo "- Hono Node Server: $HONO_NODE_VERSION"
             echo "- Source validation: PASS"
             echo "- Dependency resolution: PASS"
             echo "- TypeScript validation: PASS"
             echo "- Dependency graph: PASS"
+            echo "- Resolved versions: PASS"
+            echo "- Vulnerability audit: PENDING"
             echo "- Deployment: NOT PERFORMED"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "PASS: MCP Foundation validation completed"
+          echo "PASS: MCP dependency validation completed"
