@@ -1,0 +1,932 @@
+# ============================================================
+# WORKNELY MCP PROTECTED RESOURCE METADATA VALIDATION
+# Module: 10.6.2.5.1.9.2.3.3
+# Version: 1.0.0
+# Standards: RFC 9728 / MCP 2025-11-25
+# Historical validated controls: 160
+# New metadata tests: 40
+# Production Authorization: NOT GRANTED
+# ============================================================
+
+name: Worknely MCP Protected Resource Metadata
+
+on:
+  push:
+    branches:
+      - security/mcp-authentication-foundation
+    paths:
+      - 'security/mcp-auth-metadata/**'
+      - '.github/workflows/worknely-mcp-auth-metadata.yml'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-mcp-auth-metadata-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  EXPECTED_BRANCH: security/mcp-authentication-foundation
+
+  BASELINE_COMMIT: 17ea6ab3b93ec7137e6cc13d5daac82dfd20127d
+
+  BASELINE_CONTROLS: '160'
+
+  EXPECTED_METADATA_TESTS: '40'
+
+  DENO_VERSION: '2.9.8'
+
+  AUTH_DIR: security/mcp-auth-foundation
+
+  METADATA_DIR: security/mcp-auth-metadata
+
+  AUTH_CONFIG_SHA: 511d9fe45507395de2139c3e89334c6c3b2a488d
+
+  METADATA_SHA: e3b87d1dceeed886cc1b8963c8fce87f045eaa63
+
+  METADATA_TEST_SHA: 2fa1109d9600e12f8dd39b9f98ba2eae153d0901
+
+  REPORT_DIR: reports/worknely-auth-metadata
+
+jobs:
+
+  metadata-security:
+
+    name: Protected Resource Metadata Security Gate
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 15
+
+    steps:
+
+      # ======================================================
+      # 01. AUTHORIZED BRANCH GUARD
+      # ======================================================
+
+      - name: Verify authorized security branch
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REF" = "refs/heads/$EXPECTED_BRANCH"
+
+          case "$GITHUB_EVENT_NAME" in
+            push|workflow_dispatch)
+              ;;
+            *)
+              echo "::error::Unauthorized workflow event"
+              exit 1
+              ;;
+          esac
+
+          echo "PASS: Authorized metadata validation branch"
+
+      # ======================================================
+      # 02. CHECKOUT REPOSITORY
+      # ======================================================
+
+      - name: Checkout metadata candidate
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # ======================================================
+      # 03. INITIALIZE EVIDENCE
+      # ======================================================
+
+      - name: Initialize validation evidence
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$REPORT_DIR"
+
+          printf '%s\n' "$GITHUB_SHA" \
+            > "$REPORT_DIR/candidate-commit.txt"
+
+          printf '%s\n' "$BASELINE_COMMIT" \
+            > "$REPORT_DIR/baseline-commit.txt"
+
+          echo "PASS: Evidence directory initialized"
+
+      # ======================================================
+      # 04. VERIFY BASELINE ANCESTRY
+      # ======================================================
+
+      - name: Verify approved 160-control baseline
+        run: |
+          set -euo pipefail
+
+          git cat-file -e "${BASELINE_COMMIT}^{commit}"
+
+          git merge-base --is-ancestor \
+            "$BASELINE_COMMIT" HEAD
+
+          echo "PASS: Approved baseline ancestry"
+
+      # ======================================================
+      # 05. EXACT CHANGE ALLOWLIST
+      # ======================================================
+
+      - name: Verify isolated metadata changes
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          baseline = os.environ["BASELINE_COMMIT"]
+          report = Path(os.environ["REPORT_DIR"])
+
+          allowed = {
+              "security/mcp-auth-metadata/auth-metadata.ts",
+              "security/mcp-auth-metadata/auth-metadata_test.ts",
+              ".github/workflows/worknely-mcp-auth-metadata.yml",
+          }
+
+          raw = subprocess.check_output([
+              "git",
+              "diff",
+              "--name-only",
+              "--no-renames",
+              "-z",
+              baseline,
+              "HEAD",
+          ])
+
+          changed = {
+              item.decode("utf-8")
+              for item in raw.split(b"\0")
+              if item
+          }
+
+          unexpected = changed - allowed
+          missing = allowed - changed
+
+          if unexpected:
+              raise SystemExit(
+                  f"Unauthorized changes: {sorted(unexpected)}"
+              )
+
+          if missing:
+              raise SystemExit(
+                  f"Missing metadata files: {sorted(missing)}"
+              )
+
+          for path in sorted(allowed):
+
+              status = subprocess.check_output([
+                  "git",
+                  "diff",
+                  "--name-status",
+                  "--no-renames",
+                  baseline,
+                  "HEAD",
+                  "--",
+                  path,
+              ], text=True).strip()
+
+              if status != f"A\t{path}":
+                  raise SystemExit(
+                      f"Expected new isolated file: {path}"
+                  )
+
+          (report / "changed-files.txt").write_text(
+              "\n".join(sorted(changed)) + "\n"
+          )
+
+          print("PASS: Exactly three authorized metadata files")
+          PY
+
+      # ======================================================
+      # 06. BASELINE INTEGRITY
+      # ======================================================
+
+      - name: Verify historical security baseline integrity
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          baseline = os.environ["BASELINE_COMMIT"]
+          report = Path(os.environ["REPORT_DIR"])
+
+          protected = [
+              "supabase/functions/worknely-mcp/index.ts",
+              "supabase/functions/worknely-mcp/package.json",
+              "supabase/functions/worknely-mcp/deno.json",
+              "supabase/functions/worknely-mcp/deno.lock",
+              "supabase/functions/worknely-mcp/http-security_test.ts",
+              "supabase/functions/worknely-mcp/mcp-protocol_test.ts",
+              "security/mcp-auth-foundation/auth-config.ts",
+              "security/mcp-auth-foundation/auth-config_test.ts",
+              ".github/workflows/worknely-mcp-validation.yml",
+              ".github/workflows/worknely-mcp-protocol.yml",
+              ".github/workflows/worknely-mcp-oauth-discovery.yml",
+              ".github/workflows/worknely-mcp-auth-foundation.yml",
+          ]
+
+          evidence = []
+
+          for path in protected:
+
+              original = subprocess.check_output([
+                  "git",
+                  "rev-parse",
+                  f"{baseline}:{path}"
+              ], text=True).strip()
+
+              current = subprocess.check_output([
+                  "git",
+                  "rev-parse",
+                  f"HEAD:{path}"
+              ], text=True).strip()
+
+              if original != current:
+                  raise SystemExit(
+                      f"Baseline integrity failure: {path}"
+                  )
+
+              evidence.append(
+                  f"{current}  {path}"
+              )
+
+              print(
+                  f"PASS: Baseline preserved: {path}"
+              )
+
+          (report / "baseline-integrity.txt").write_text(
+              "\n".join(evidence) + "\n"
+          )
+
+          print("PASS: Historical baseline source integrity")
+          PY
+
+      # ======================================================
+      # 07. VERIFY EXACT SOURCE HASHES
+      # ======================================================
+
+      - name: Verify approved metadata source hashes
+        run: |
+          set -euo pipefail
+
+          for file in \
+            "$AUTH_DIR/auth-config.ts" \
+            "$AUTH_DIR/auth-config_test.ts" \
+            "$METADATA_DIR/auth-metadata.ts" \
+            "$METADATA_DIR/auth-metadata_test.ts"
+          do
+            test -f "$file"
+            test ! -L "$file"
+          done
+
+          test "$(git hash-object "$AUTH_DIR/auth-config.ts")" \
+            = "$AUTH_CONFIG_SHA"
+
+          test "$(git hash-object "$METADATA_DIR/auth-metadata.ts")" \
+            = "$METADATA_SHA"
+
+          test "$(git hash-object "$METADATA_DIR/auth-metadata_test.ts")" \
+            = "$METADATA_TEST_SHA"
+
+          sha256sum \
+            "$AUTH_DIR/auth-config.ts" \
+            "$AUTH_DIR/auth-config_test.ts" \
+            "$METADATA_DIR/auth-metadata.ts" \
+            "$METADATA_DIR/auth-metadata_test.ts" \
+            > "$REPORT_DIR/auth-metadata-source.sha256"
+
+          echo "PASS: Approved source hashes verified"
+
+      # ======================================================
+      # 08. STATIC METADATA SECURITY CONTROLS
+      # ======================================================
+
+      - name: Validate RFC 9728 metadata architecture
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          directory = Path(os.environ["METADATA_DIR"])
+
+          source = (
+              directory / "auth-metadata.ts"
+          ).read_text()
+
+          tests = (
+              directory / "auth-metadata_test.ts"
+          ).read_text()
+
+          required = [
+              'AUTH_METADATA_VERSION = "1.0.0"',
+              '"10.6.2.5.1.9.2.3.3"',
+              '"/.well-known/oauth-protected-resource"',
+              "TRUST_ANCHORS.resource",
+              "TRUST_ANCHORS.issuer",
+              "PLANNED_SCOPES",
+              "PROTECTED_RESOURCE_METADATA_URI",
+              "validateResourceIdentifier",
+              "validateIssuerIdentifier",
+              "deriveMetadataUri",
+              "validateMetadataUri",
+              "validateMetadataScopes",
+              "buildProtectedResourceMetadata",
+              "validateProtectedResourceMetadata",
+              "handleMetadataRequest",
+              "buildBearerChallenge",
+              "createBearerChallengeResponse",
+              "getSafeMetadataStatus",
+              "authorization_servers",
+              "bearer_methods_supported",
+              "resource_metadata",
+              "WWW-Authenticate",
+              "insufficient_scope",
+              "invalid_token",
+              "Object.freeze",
+              "Object.getOwnPropertyDescriptor",
+              "Reflect.ownKeys",
+              '"Cache-Control"',
+              '"no-store"',
+              '"X-Content-Type-Options"',
+              '"nosniff"',
+              '"Referrer-Policy"',
+              '"no-referrer"',
+              '"X-Frame-Options"',
+              '"DENY"',
+              "metadataRoutePublished: false",
+              "metadataRuntimeIntegrated: false",
+              "scopesAdvertised: false",
+              "providerResourceBindingVerified: false",
+              "runtimeAuthenticationImplemented: false",
+              "protectedToolsEnabled: false",
+              "tokenIssuanceEnabled: false",
+              "productionAuthorizationGranted: false",
+          ]
+
+          for marker in required:
+
+              if marker not in source:
+                  raise SystemExit(
+                      f"Missing metadata security marker: {marker}"
+                  )
+
+          prohibited = [
+              r"\bfetch\s*\(",
+              r"\bWebSocket\s*\(",
+              r"\bDeno\.serve\s*\(",
+              r"\bDeno\.Command\b",
+              r"\bDeno\.connect\s*\(",
+              r"\bDeno\.env\b",
+              r"\bDeno\.write",
+              r"\bcreateClient\s*\(",
+              r"\bimport\s*\(",
+              r"\beval\s*\(",
+              r"\bnew\s+Function\s*\(",
+              r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+          ]
+
+          for pattern in prohibited:
+
+              if re.search(
+                  pattern,
+                  source + "\n" + tests
+              ):
+                  raise SystemExit(
+                      f"Prohibited runtime operation: {pattern}"
+                  )
+
+          source_imports = re.findall(
+              r'\bfrom\s+["\']([^"\']+)["\']',
+              source
+          )
+
+          test_imports = re.findall(
+              r'\bfrom\s+["\']([^"\']+)["\']',
+              tests
+          )
+
+          expected_source_imports = [
+              "../mcp-auth-foundation/auth-config.ts",
+              "../mcp-auth-foundation/auth-config.ts",
+          ]
+
+          expected_test_imports = [
+              "./auth-metadata.ts",
+              "./auth-metadata.ts",
+              "../mcp-auth-foundation/auth-config.ts",
+              "../mcp-auth-foundation/auth-config.ts",
+          ]
+
+          if source_imports != expected_source_imports:
+              raise SystemExit(
+                  "Unexpected metadata dependencies"
+              )
+
+          if test_imports != expected_test_imports:
+              raise SystemExit(
+                  "Unexpected metadata test dependencies"
+              )
+
+          print(
+              f"PASS: {len(required)} static security markers"
+          )
+
+          print("PASS: Approved local dependencies only")
+          print("PASS: No prohibited runtime operations")
+          PY
+
+      # ======================================================
+      # 09. EXACT TEST INVENTORY
+      # ======================================================
+
+      - name: Verify all 40 metadata test identifiers
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          source = (
+              Path(os.environ["METADATA_DIR"])
+              / "auth-metadata_test.ts"
+          ).read_text()
+
+          identifiers = re.findall(
+              r'Deno\.test\(\s*["\'](AUTH-META-\d{2})\b',
+              source
+          )
+
+          expected = [
+              f"AUTH-META-{number:02d}"
+              for number in range(1, 41)
+          ]
+
+          if identifiers != expected:
+              raise SystemExit(
+                  "Metadata test inventory mismatch"
+              )
+
+          declarations = re.findall(
+              r"\bDeno\.test\s*\(",
+              source
+          )
+
+          if len(declarations) != 40:
+              raise SystemExit(
+                  "Unexpected test declaration count"
+              )
+
+          if re.search(
+              r"\b(?:ignore|only)\s*:\s*true",
+              source
+          ):
+              raise SystemExit(
+                  "Disabled or exclusive tests detected"
+              )
+
+          report = Path(os.environ["REPORT_DIR"])
+
+          (report / "metadata-test-inventory.txt").write_text(
+              "\n".join(identifiers) + "\n"
+          )
+
+          print("PASS: AUTH-META-01 through AUTH-META-40")
+          PY
+
+      # ======================================================
+      # 10. PINNED DENO RUNTIME
+      # ======================================================
+
+      - name: Install pinned Deno runtime
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+
+      # ======================================================
+      # 11. RUNTIME VERSION VERIFICATION
+      # ======================================================
+
+      - name: Verify Deno runtime version
+        run: |
+          set -euo pipefail
+
+          deno --version \
+            | tee "$REPORT_DIR/deno-version.txt"
+
+          ACTUAL_VERSION="$(deno --version | head -n 1 | awk '{print $2}')"
+
+          test "$ACTUAL_VERSION" = "$DENO_VERSION"
+
+          echo "PASS: Pinned Deno runtime"
+
+      # ======================================================
+      # 12. TYPESCRIPT VALIDATION
+      # ======================================================
+
+      - name: Validate metadata TypeScript
+        run: |
+          set -euo pipefail
+
+          deno check \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            "$AUTH_DIR/auth-config.ts" \
+            "$AUTH_DIR/auth-config_test.ts" \
+            "$METADATA_DIR/auth-metadata.ts" \
+            "$METADATA_DIR/auth-metadata_test.ts" \
+            2>&1 | tee "$REPORT_DIR/typescript-validation.log"
+
+          echo "PASS: Metadata TypeScript validation"
+
+      # ======================================================
+      # 13. REEXECUTE AUTHENTICATION FOUNDATION
+      # ======================================================
+
+      - name: Reexecute 40 authentication foundation tests
+        id: foundation_tests
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --deny-read \
+            --deny-ffi \
+            --deny-sys \
+            --junit-path="$REPORT_DIR/auth-foundation-tests.xml" \
+            "$AUTH_DIR/auth-config_test.ts" \
+            2>&1 | tee "$REPORT_DIR/auth-foundation-tests.log"
+
+          echo "PASS: Authentication foundation regression tests"
+
+      # ======================================================
+      # 14. EXECUTE METADATA SECURITY TESTS
+      # ======================================================
+
+      - name: Execute 40 protected resource metadata tests
+        id: metadata_tests
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --deny-read \
+            --deny-ffi \
+            --deny-sys \
+            --junit-path="$REPORT_DIR/auth-metadata-tests.xml" \
+            "$METADATA_DIR/auth-metadata_test.ts" \
+            2>&1 | tee "$REPORT_DIR/auth-metadata-tests.log"
+
+          echo "PASS: Protected resource metadata test execution"
+
+      # ======================================================
+      # 15. VERIFY EXACT JUNIT RESULTS
+      # ======================================================
+
+      - name: Verify 80 of 80 executed security tests
+        id: junit
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          import json
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report = Path(os.environ["REPORT_DIR"])
+
+          def verify_suite(filename, prefix):
+
+              root = ET.parse(
+                  report / filename
+              ).getroot()
+
+              cases = list(root.iter("testcase"))
+
+              expected = {
+                  f"{prefix}-{number:02d}"
+                  for number in range(1, 41)
+              }
+
+              actual = []
+              failed = []
+              skipped = []
+
+              for case in cases:
+
+                  name = case.attrib.get("name", "")
+
+                  match = re.match(
+                      rf"^({re.escape(prefix)}-\d{{2}})\b",
+                      name
+                  )
+
+                  if not match:
+                      raise SystemExit(
+                          f"Unexpected test case: {name}"
+                      )
+
+                  identifier = match.group(1)
+
+                  actual.append(identifier)
+
+                  if (
+                      case.find("failure") is not None
+                      or case.find("error") is not None
+                  ):
+                      failed.append(identifier)
+
+                  if case.find("skipped") is not None:
+                      skipped.append(identifier)
+
+              if len(cases) != 40:
+                  raise SystemExit(
+                      f"{prefix}: expected 40 tests"
+                  )
+
+              if set(actual) != expected:
+                  raise SystemExit(
+                      f"{prefix}: test inventory mismatch"
+                  )
+
+              if len(set(actual)) != len(actual):
+                  raise SystemExit(
+                      f"{prefix}: duplicate tests"
+                  )
+
+              if failed or skipped:
+                  raise SystemExit(
+                      f"{prefix}: failed={failed}; skipped={skipped}"
+                  )
+
+              print(f"PASS: {prefix} 40/40")
+
+              return {
+                  "expected": 40,
+                  "executed": 40,
+                  "passed": 40,
+                  "failed": 0,
+                  "skipped": 0,
+                  "status": "PASS"
+              }
+
+          foundation = verify_suite(
+              "auth-foundation-tests.xml",
+              "AUTH-CFG"
+          )
+
+          metadata = verify_suite(
+              "auth-metadata-tests.xml",
+              "AUTH-META"
+          )
+
+          results = {
+              "authentication_foundation": foundation,
+              "protected_resource_metadata": metadata,
+              "total_executed": 80,
+              "total_passed": 80,
+              "total_failed": 0,
+              "total_skipped": 0,
+              "new_controls": 40
+          }
+
+          (report / "unified-test-results.json").write_text(
+              json.dumps(results, indent=2) + "\n"
+          )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+
+              output.write("foundation_passed=40\n")
+              output.write("metadata_passed=40\n")
+              output.write("total_passed=80\n")
+
+          print("PASS: 80/80 executed security tests")
+          print("PASS: Zero failed tests")
+          print("PASS: Zero skipped tests")
+          PY
+
+      # ======================================================
+      # 16. FINAL REPOSITORY INTEGRITY
+      # ======================================================
+
+      - name: Verify final source integrity
+        run: |
+          set -euo pipefail
+
+          sha256sum \
+            --check "$REPORT_DIR/auth-metadata-source.sha256"
+
+          git diff --exit-code HEAD --
+
+          git diff --cached --exit-code
+
+          echo "PASS: Authentication and metadata sources unchanged"
+          echo "PASS: Existing repository files unchanged"
+
+      # ======================================================
+      # 17. GENERATE VALIDATION REPORT
+      # ======================================================
+
+      - name: Generate protected resource metadata report
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import json
+          from pathlib import Path
+
+          directory = Path(os.environ["REPORT_DIR"])
+
+          results = json.loads(
+              (directory / "unified-test-results.json").read_text()
+          )
+
+          if results["total_passed"] != 80:
+              raise SystemExit(
+                  "Unified metadata validation incomplete"
+              )
+
+          report = {
+              "project": "Worknely",
+              "module": "10.6.2.5.1.9.2.3.3",
+              "version": "1.0.0",
+              "standards": [
+                  "RFC 9728",
+                  "MCP 2025-11-25"
+              ],
+              "branch": os.environ["EXPECTED_BRANCH"],
+              "candidate_commit": os.environ["GITHUB_SHA"],
+              "baseline_commit": os.environ["BASELINE_COMMIT"],
+              "historical_baseline_controls": 160,
+              "historical_controls_not_rerun": 120,
+              "historical_controls_rerun": 40,
+              "baseline_source_integrity": "PASS",
+              "authentication_foundation_tests": 40,
+              "authentication_foundation_passed": 40,
+              "new_metadata_tests": 40,
+              "new_metadata_passed": 40,
+              "total_tests_executed": 80,
+              "total_tests_passed": 80,
+              "total_tests_failed": 0,
+              "total_tests_skipped": 0,
+              "cumulative_validated_controls": 200,
+              "metadata_candidate_validation": "PASS",
+              "metadata_route_published": False,
+              "metadata_runtime_integrated": False,
+              "hosted_metadata_route_verified": False,
+              "provider_resource_binding_verified": False,
+              "scopes_advertised": False,
+              "runtime_jwt_validation": "NOT_IMPLEMENTED",
+              "protected_tools_enabled": False,
+              "token_issuance": "NOT_PERFORMED",
+              "supabase_requests": "NOT_PERFORMED",
+              "supabase_configuration_changes": "NOT_PERFORMED",
+              "production_deployment": "NOT_PERFORMED",
+              "production_authorization": "NOT_GRANTED"
+          }
+
+          (
+              directory / "protected-resource-metadata-report.json"
+          ).write_text(
+              json.dumps(report, indent=2) + "\n"
+          )
+
+          print(json.dumps(report, indent=2))
+          PY
+
+      # ======================================================
+      # 18. UPLOAD VALIDATION EVIDENCE
+      # ======================================================
+
+      - name: Upload metadata validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: worknely-mcp-auth-metadata-v1.0.0
+          path: reports/worknely-auth-metadata/
+          if-no-files-found: warn
+          retention-days: 7
+
+      # ======================================================
+      # 19. FINAL SECURITY GATE
+      # ======================================================
+
+      - name: Protected Resource Metadata Final Security Gate
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          FOUNDATION_OUTCOME: ${{ steps.foundation_tests.outcome }}
+          METADATA_OUTCOME: ${{ steps.metadata_tests.outcome }}
+          JUNIT_OUTCOME: ${{ steps.junit.outcome }}
+          FOUNDATION_PASSED: ${{ steps.junit.outputs.foundation_passed }}
+          METADATA_PASSED: ${{ steps.junit.outputs.metadata_passed }}
+          TOTAL_PASSED: ${{ steps.junit.outputs.total_passed }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$JOB_STATUS" != "success" ]]; then
+
+            echo "::error::Protected resource metadata validation failed"
+
+            exit 1
+
+          fi
+
+          test "$FOUNDATION_OUTCOME" = "success"
+
+          test "$METADATA_OUTCOME" = "success"
+
+          test "$JUNIT_OUTCOME" = "success"
+
+          test "$FOUNDATION_PASSED" = "40"
+
+          test "$METADATA_PASSED" = "40"
+
+          test "$TOTAL_PASSED" = "80"
+
+          test -f \
+            "$REPORT_DIR/protected-resource-metadata-report.json"
+
+          {
+            echo "# Worknely Protected Resource Metadata V1.0.0"
+            echo ""
+            echo "| Security control | Result |"
+            echo "|---|---|"
+            echo "| Historical baseline | 160/160 |"
+            echo "| Baseline source integrity | PASS |"
+            echo "| Historical controls not rerun | 120 |"
+            echo "| Authentication regression tests | 40/40 |"
+            echo "| New metadata tests | 40/40 |"
+            echo "| Total tests executed | 80/80 |"
+            echo "| Failed tests | 0 |"
+            echo "| Skipped tests | 0 |"
+            echo "| Cumulative validated controls | 200/200 |"
+            echo "| TypeScript validation | PASS |"
+            echo "| RFC 9728 metadata candidate | PASS |"
+            echo "| Metadata route published | NO |"
+            echo "| Hosted metadata compatibility | NOT VERIFIED |"
+            echo "| Provider resource binding | NOT VERIFIED |"
+            echo "| Runtime JWT validator | NOT IMPLEMENTED |"
+            echo "| Protected tools | DISABLED |"
+            echo "| Token issuance | NOT PERFORMED |"
+            echo "| Supabase changes | NONE |"
+            echo "| Production deployment | BLOCKED |"
+            echo "| Production authorization | NOT GRANTED |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "=============================================="
+          echo "WORKNELY PROTECTED RESOURCE METADATA V1.0.0"
+          echo "=============================================="
+          echo "Historical baseline: 160/160"
+          echo "Baseline integrity: PASS"
+          echo "Authentication regression tests: 40/40"
+          echo "New metadata security tests: 40/40"
+          echo "Total executed tests: 80/80"
+          echo "Cumulative validated controls: 200/200"
+          echo "Protected resource metadata candidate: PASS"
+          echo "Hosted metadata route: NOT VERIFIED"
+          echo "Production deployment: BLOCKED"
+          echo "=============================================="
+
+# ============================================================
+# END - PROTECTED RESOURCE METADATA VALIDATION V1.0.0
+# No token issuance.
+# No Supabase requests.
+# No database changes.
+# No runtime deployment.
+# Production Authorization: NOT GRANTED
+# ============================================================
