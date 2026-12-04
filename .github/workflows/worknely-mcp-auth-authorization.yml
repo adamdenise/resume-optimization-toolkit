@@ -1,0 +1,1569 @@
+# ============================================================
+# WORKNELY MCP AUTHORIZATION UNIFIED SECURITY VALIDATION
+# Module: 10.6.2.5.1.9.2.3.5.5
+# Workflow Version: 1.0.0
+# Historical Baseline: 280
+# Historical Controls Not Rerun: 120
+# Regression Tests: 160
+# New Authorization Tests: 80
+# Executed Tests: 240
+# Cumulative Target: 360
+# Production Authorization: NOT GRANTED
+# ============================================================
+
+name: Worknely MCP Authorization Security
+
+on:
+  push:
+    branches:
+      - security/mcp-authentication-foundation
+    paths:
+      - 'security/mcp-auth-authorization/**'
+      - '.github/workflows/worknely-mcp-auth-authorization.yml'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-mcp-auth-authorization-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  EXPECTED_BRANCH: security/mcp-authentication-foundation
+
+  BASELINE_COMMIT: 2ce2d49e2ba6ced40ab29e397bbfa4828ea8dcc7
+
+  BASELINE_CONTROLS: '280'
+  HISTORICAL_CONTROLS: '120'
+  EXPECTED_REGRESSION_TESTS: '160'
+  EXPECTED_NEW_TESTS: '80'
+  EXPECTED_EXECUTED_TESTS: '240'
+  EXPECTED_CUMULATIVE_CONTROLS: '360'
+
+  DENO_VERSION: '2.9.8'
+
+  AUTH_DIR: security/mcp-auth-foundation
+  METADATA_DIR: security/mcp-auth-metadata
+  JWT_DIR: security/mcp-auth-jwt
+  AUTHORIZATION_DIR: security/mcp-auth-authorization
+
+  AUTH_CONFIG_SHA: 511d9fe45507395de2139c3e89334c6c3b2a488d
+
+  AUTH_CONFIG_TEST_SHA: 0e0a72ecc0b00ccdbcaf5f6e62550b7b2548109a
+
+  METADATA_SHA: e3b87d1dceeed886cc1b8963c8fce87f045eaa63
+
+  METADATA_TEST_SHA: f258701c229d8dae20f60223130cb73f04b02858
+
+  JWT_VALIDATOR_SHA: 44ec433f7f15981e2e2f5016b7299f00172a7cd0
+
+  JWKS_PROVIDER_SHA: ce036b0909ae9365c4b0ddcbdf56ea4ba279bf56
+
+  JWT_TEST_SHA: de0ffdba1e327f0d0f6127bafe7a3e0498852c32
+
+  JWKS_TEST_SHA: 55afb49c9b29fde0980906cfbd3b0ae897ddea3e
+
+  TOOL_AUTHORIZATION_SHA: ba2d5466e0e1a05b82e7a6c80c7cc4edb7707a24
+
+  AUTHORIZATION_RESPONSE_SHA: 25b5f390bbb71f97e84b867da467436c03918189
+
+  TOOL_AUTHORIZATION_TEST_SHA: 103ec4cd2992d3d6132ba423af4dfd32f08c9ec9
+
+  PRIVILEGE_ESCALATION_TEST_SHA: 08024161fb6408c2b0bc69f83f592a4dcafab37d
+
+  REPORT_DIR: reports/worknely-auth-authorization
+
+jobs:
+
+  authorization-security:
+
+    name: Authorization Unified Security Gate
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 25
+
+    steps:
+
+      # ======================================================
+      # 01. AUTHORIZED BRANCH AND EVENT GUARD
+      # ======================================================
+
+      - name: Verify authorized security branch
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REF" = "refs/heads/$EXPECTED_BRANCH"
+
+          case "$GITHUB_EVENT_NAME" in
+            push|workflow_dispatch)
+              ;;
+            *)
+              echo "::error::Unauthorized workflow event"
+              exit 1
+              ;;
+          esac
+
+          echo "PASS: Authorized security branch"
+          echo "PASS: Authorized workflow event"
+
+      # ======================================================
+      # 02. ISOLATED REPOSITORY CHECKOUT
+      # ======================================================
+
+      - name: Checkout isolated authorization candidate
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # ======================================================
+      # 03. INITIALIZE SECURITY EVIDENCE
+      # ======================================================
+
+      - name: Initialize security evidence
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$REPORT_DIR"
+
+          printf '%s\n' "$GITHUB_SHA" \
+            > "$REPORT_DIR/candidate-commit.txt"
+
+          printf '%s\n' "$BASELINE_COMMIT" \
+            > "$REPORT_DIR/baseline-commit.txt"
+
+          printf '%s\n' "$EXPECTED_BRANCH" \
+            > "$REPORT_DIR/authorized-branch.txt"
+
+          echo "PASS: Security evidence initialized"
+
+      # ======================================================
+      # 04. BASELINE ANCESTRY
+      # ======================================================
+
+      - name: Verify approved 280-control baseline ancestry
+        run: |
+          set -euo pipefail
+
+          git cat-file -e "${BASELINE_COMMIT}^{commit}"
+
+          git merge-base --is-ancestor \
+            "$BASELINE_COMMIT" HEAD
+
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+          echo "PASS: Approved baseline ancestry"
+
+      # ======================================================
+      # 05. EXACT CANDIDATE CHANGE ALLOWLIST
+      # ======================================================
+
+      - name: Verify isolated authorization changes
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          baseline = os.environ["BASELINE_COMMIT"]
+          report = Path(os.environ["REPORT_DIR"])
+
+          allowed = {
+              "security/mcp-auth-authorization/tool-authorization.ts",
+              "security/mcp-auth-authorization/authorization-response.ts",
+              "security/mcp-auth-authorization/tool-authorization_test.ts",
+              "security/mcp-auth-authorization/privilege-escalation_test.ts",
+              ".github/workflows/worknely-mcp-auth-authorization.yml",
+          }
+
+          raw = subprocess.check_output([
+              "git",
+              "diff",
+              "--name-only",
+              "--no-renames",
+              "-z",
+              baseline,
+              "HEAD",
+          ])
+
+          changed = {
+              entry.decode("utf-8")
+              for entry in raw.split(b"\0")
+              if entry
+          }
+
+          unexpected = changed - allowed
+          missing = allowed - changed
+
+          if unexpected:
+              raise SystemExit(
+                  f"Unauthorized changes: {sorted(unexpected)}"
+              )
+
+          if missing:
+              raise SystemExit(
+                  f"Missing candidate files: {sorted(missing)}"
+              )
+
+          for path in sorted(allowed):
+
+              status = subprocess.check_output([
+                  "git",
+                  "diff",
+                  "--name-status",
+                  "--no-renames",
+                  baseline,
+                  "HEAD",
+                  "--",
+                  path,
+              ], text=True).strip()
+
+              if status != f"A\t{path}":
+                  raise SystemExit(
+                      f"Expected new isolated file: {path}"
+                  )
+
+              file = Path(path)
+
+              if not file.is_file() or file.is_symlink():
+                  raise SystemExit(
+                      f"Unsafe candidate file: {path}"
+                  )
+
+          (report / "changed-files.txt").write_text(
+              "\n".join(sorted(changed)) + "\n"
+          )
+
+          print("PASS: Exactly five authorized candidate files")
+          print("PASS: No unauthorized baseline modifications")
+          PY
+
+      # ======================================================
+      # 06. COMPLETE HISTORICAL BASELINE INTEGRITY
+      # ======================================================
+
+      - name: Verify complete historical baseline integrity
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          baseline = os.environ["BASELINE_COMMIT"]
+          report = Path(os.environ["REPORT_DIR"])
+
+          def read_tree(ref):
+
+              raw = subprocess.check_output([
+                  "git",
+                  "ls-tree",
+                  "-r",
+                  "-z",
+                  ref,
+              ])
+
+              result = {}
+
+              for entry in raw.split(b"\0"):
+
+                  if not entry:
+                      continue
+
+                  metadata, path = entry.split(b"\t", 1)
+
+                  result[path.decode("utf-8")] = (
+                      metadata.decode("utf-8")
+                  )
+
+              return result
+
+          original = read_tree(baseline)
+          current = read_tree("HEAD")
+
+          evidence = []
+
+          for path, metadata in sorted(original.items()):
+
+              if current.get(path) != metadata:
+                  raise SystemExit(
+                      f"Baseline integrity failure: {path}"
+                  )
+
+              evidence.append(
+                  f"{metadata}  {path}"
+              )
+
+          (report / "baseline-integrity.txt").write_text(
+              "\n".join(evidence) + "\n"
+          )
+
+          print(
+              f"PASS: All {len(original)} baseline entries preserved"
+          )
+
+          print("PASS: Historical 280-control source baseline intact")
+          PY
+
+      # ======================================================
+      # 07. APPROVED SOURCE HASHES
+      # ======================================================
+
+      - name: Verify all twelve approved source hashes
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          report = Path(os.environ["REPORT_DIR"])
+
+          approved = {
+              "security/mcp-auth-foundation/auth-config.ts":
+                  os.environ["AUTH_CONFIG_SHA"],
+
+              "security/mcp-auth-foundation/auth-config_test.ts":
+                  os.environ["AUTH_CONFIG_TEST_SHA"],
+
+              "security/mcp-auth-metadata/auth-metadata.ts":
+                  os.environ["METADATA_SHA"],
+
+              "security/mcp-auth-metadata/auth-metadata_test.ts":
+                  os.environ["METADATA_TEST_SHA"],
+
+              "security/mcp-auth-jwt/jwt-validator.ts":
+                  os.environ["JWT_VALIDATOR_SHA"],
+
+              "security/mcp-auth-jwt/jwks-provider.ts":
+                  os.environ["JWKS_PROVIDER_SHA"],
+
+              "security/mcp-auth-jwt/jwt-validator_test.ts":
+                  os.environ["JWT_TEST_SHA"],
+
+              "security/mcp-auth-jwt/jwks-provider_test.ts":
+                  os.environ["JWKS_TEST_SHA"],
+
+              "security/mcp-auth-authorization/tool-authorization.ts":
+                  os.environ["TOOL_AUTHORIZATION_SHA"],
+
+              "security/mcp-auth-authorization/authorization-response.ts":
+                  os.environ["AUTHORIZATION_RESPONSE_SHA"],
+
+              "security/mcp-auth-authorization/tool-authorization_test.ts":
+                  os.environ["TOOL_AUTHORIZATION_TEST_SHA"],
+
+              "security/mcp-auth-authorization/privilege-escalation_test.ts":
+                  os.environ["PRIVILEGE_ESCALATION_TEST_SHA"],
+          }
+
+          evidence = []
+
+          for path, expected in approved.items():
+
+              file = Path(path)
+
+              if not file.is_file() or file.is_symlink():
+                  raise SystemExit(
+                      f"Unsafe or missing source: {path}"
+                  )
+
+              actual = subprocess.check_output([
+                  "git",
+                  "hash-object",
+                  path,
+              ], text=True).strip()
+
+              if actual != expected:
+                  raise SystemExit(
+                      f"Source hash mismatch: {path}"
+                  )
+
+              evidence.append(
+                  f"{actual}  {path}"
+              )
+
+              print(f"PASS: Approved source hash: {path}")
+
+          if len(evidence) != 12:
+              raise SystemExit(
+                  "Unexpected approved source inventory"
+              )
+
+          (report / "approved-source-hashes.txt").write_text(
+              "\n".join(evidence) + "\n"
+          )
+
+          print("PASS: All twelve approved source hashes")
+          PY
+
+          sha256sum \
+            "$AUTH_DIR/auth-config.ts" \
+            "$AUTH_DIR/auth-config_test.ts" \
+            "$METADATA_DIR/auth-metadata.ts" \
+            "$METADATA_DIR/auth-metadata_test.ts" \
+            "$JWT_DIR/jwt-validator.ts" \
+            "$JWT_DIR/jwks-provider.ts" \
+            "$JWT_DIR/jwt-validator_test.ts" \
+            "$JWT_DIR/jwks-provider_test.ts" \
+            "$AUTHORIZATION_DIR/tool-authorization.ts" \
+            "$AUTHORIZATION_DIR/authorization-response.ts" \
+            "$AUTHORIZATION_DIR/tool-authorization_test.ts" \
+            "$AUTHORIZATION_DIR/privilege-escalation_test.ts" \
+            ".github/workflows/worknely-mcp-auth-authorization.yml" \
+            > "$REPORT_DIR/source-integrity.sha256"
+
+      # ======================================================
+      # 08. STATIC AUTHORIZATION SECURITY ARCHITECTURE
+      # ======================================================
+
+      - name: Validate authorization security architecture
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          directory = Path(
+              os.environ["AUTHORIZATION_DIR"]
+          )
+
+          report = Path(os.environ["REPORT_DIR"])
+
+          engine = (
+              directory / "tool-authorization.ts"
+          ).read_text()
+
+          adapter = (
+              directory / "authorization-response.ts"
+          ).read_text()
+
+          jwt = Path(
+              "security/mcp-auth-jwt/jwt-validator.ts"
+          ).read_text()
+
+          jwks = Path(
+              "security/mcp-auth-jwt/jwks-provider.ts"
+          ).read_text()
+
+          engine_required = [
+              "TOOL_AUTHORIZATION_VERSION",
+              "TOOL_AUTHORIZATION_MODULE",
+              "AUTHORIZATION_POLICY",
+              "denyByDefault: true",
+              "wildcardScopesAllowed: false",
+              "tokenPassthroughAllowed: false",
+              "protectedToolsEnabled: false",
+              "productionAuthorizationGranted: false",
+              "executionAllowed: false",
+              "Object.freeze",
+              "resolveToolPolicy",
+              "getToolAuthorizationPolicies",
+              "ToolAuthorizationEngine",
+              "createToolAuthorizationEngine",
+              "getSafeToolAuthorizationStatus",
+              "UNKNOWN_TOOL",
+              "AUTHENTICATION_DISABLED",
+              "AUTHENTICATION_REQUIRED",
+              "INVALID_TOKEN",
+              "INSUFFICIENT_SCOPE",
+              "SCOPE_NOT_CONFIGURED",
+              "SCOPE_REQUIREMENTS_SATISFIED",
+              "AUTHORIZATION_UNAVAILABLE",
+              "ENGINE_CLOSED",
+              "#closed",
+          ]
+
+          adapter_required = [
+              "AUTHORIZATION_RESPONSE_VERSION",
+              "AUTHORIZATION_RESPONSE_MODULE",
+              "AUTHORIZATION_RESPONSE_POLICY",
+              "AUTHORIZATION_RPC_CODES",
+              "denyByDefault: true",
+              "protectedToolsEnabled: false",
+              "productionAuthorizationGranted: false",
+              "describeAuthorizationDecision",
+              "createAuthorizationHttpResponse",
+              "sanitizeAuthorizationRpcId",
+              "createAuthorizationJsonRpcError",
+              "createAuthorizationJsonRpcResponse",
+              "createUnavailableHttpResponse",
+              "getSafeAuthorizationResponseStatus",
+              "WWW-Authenticate",
+              "SERVICE_UNAVAILABLE",
+              "AUTHENTICATION_REQUIRED",
+              "INVALID_TOKEN",
+              "INSUFFICIENT_SCOPE",
+              "no-store",
+              "nosniff",
+              "no-referrer",
+              "Object.freeze",
+          ]
+
+          jwt_required = [
+              "P256_FIELD_PRIME",
+              "P256_CURVE_B",
+              "validateP256PublicPoint",
+              "crypto.subtle.importKey",
+              "crypto.subtle.verify",
+              "validateAudience",
+              "validateTokenTimes",
+              "validateScopeClaim",
+              "productionAuthorizationGranted: false",
+          ]
+
+          jwks_required = [
+              "selectVerificationJwk",
+              "validateTrustedJwksEndpoint",
+              "validateJwksDocument",
+              "validateAuthorization",
+              'redirect: "error"',
+              'credentials: "omit"',
+              "staleKeysAllowed: false",
+              "productionAuthorizationGranted: false",
+          ]
+
+          evidence = []
+
+          for label, source, markers in [
+              ("ENGINE", engine, engine_required),
+              ("ADAPTER", adapter, adapter_required),
+              ("JWT", jwt, jwt_required),
+              ("JWKS", jwks, jwks_required),
+          ]:
+
+              for marker in markers:
+
+                  if marker not in source:
+                      raise SystemExit(
+                          f"Missing {label} marker: {marker}"
+                      )
+
+                  evidence.append(
+                      f"PASS: {label}: {marker}"
+                  )
+
+          forbidden = [
+              r"\bDeno\.serve\s*\(",
+              r"\bDeno\.env\b",
+              r"\bDeno\.Command\b",
+              r"\bDeno\.write",
+              r"\bDeno\.readFile",
+              r"\bcrypto\.subtle\.sign\s*\(",
+              r"\bcrypto\.subtle\.generateKey\s*\(",
+              r"\bcreateClient\s*\(",
+              r"\beval\s*\(",
+              r"\bnew\s+Function\s*\(",
+              r"\bfetch\s*\(",
+          ]
+
+          for label, source in [
+              ("ENGINE", engine),
+              ("ADAPTER", adapter),
+          ]:
+
+              for pattern in forbidden:
+
+                  if re.search(pattern, source):
+                      raise SystemExit(
+                          f"Prohibited operation in {label}: {pattern}"
+                      )
+
+          if not re.search(
+              r"validateP256PublicPoint\s*\(\s*xBytes\s*,\s*yBytes\s*\)",
+              jwt
+          ):
+              raise SystemExit(
+                  "Missing explicit P-256 validation call"
+              )
+
+          evidence.append(
+              "PASS: Explicit P-256 validation call"
+          )
+
+          (report / "static-security-controls.txt").write_text(
+              "\n".join(evidence) + "\n"
+          )
+
+          print(
+              f"PASS: {len(evidence)} static security markers"
+          )
+
+          print("PASS: Deny-by-default authorization architecture")
+          print("PASS: Cryptographic validation boundary preserved")
+          print("PASS: No prohibited runtime operations")
+          PY
+
+      # ======================================================
+      # 09. APPROVED LOCAL IMPORTS
+      # ======================================================
+
+      - name: Verify complete dependency isolation
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          report = Path(os.environ["REPORT_DIR"])
+
+          approved = {
+              "security/mcp-auth-foundation/auth-config.ts": set(),
+
+              "security/mcp-auth-foundation/auth-config_test.ts": {
+                  "./auth-config.ts",
+              },
+
+              "security/mcp-auth-metadata/auth-metadata.ts": {
+                  "../mcp-auth-foundation/auth-config.ts",
+              },
+
+              "security/mcp-auth-metadata/auth-metadata_test.ts": {
+                  "./auth-metadata.ts",
+                  "../mcp-auth-foundation/auth-config.ts",
+              },
+
+              "security/mcp-auth-jwt/jwt-validator.ts": {
+                  "../mcp-auth-foundation/auth-config.ts",
+              },
+
+              "security/mcp-auth-jwt/jwks-provider.ts": {
+                  "../mcp-auth-foundation/auth-config.ts",
+                  "./jwt-validator.ts",
+              },
+
+              "security/mcp-auth-jwt/jwt-validator_test.ts": {
+                  "../mcp-auth-foundation/auth-config.ts",
+                  "./jwt-validator.ts",
+              },
+
+              "security/mcp-auth-jwt/jwks-provider_test.ts": {
+                  "../mcp-auth-foundation/auth-config.ts",
+                  "./jwt-validator.ts",
+                  "./jwks-provider.ts",
+              },
+
+              "security/mcp-auth-authorization/tool-authorization.ts": {
+                  "../mcp-auth-foundation/auth-config.ts",
+                  "../mcp-auth-jwt/jwks-provider.ts",
+                  "../mcp-auth-jwt/jwt-validator.ts",
+              },
+
+              "security/mcp-auth-authorization/authorization-response.ts": {
+                  "../mcp-auth-foundation/auth-config.ts",
+                  "../mcp-auth-metadata/auth-metadata.ts",
+                  "./tool-authorization.ts",
+              },
+
+              "security/mcp-auth-authorization/tool-authorization_test.ts": {
+                  "../mcp-auth-foundation/auth-config.ts",
+                  "../mcp-auth-metadata/auth-metadata.ts",
+                  "../mcp-auth-jwt/jwt-validator.ts",
+                  "../mcp-auth-jwt/jwks-provider.ts",
+                  "./tool-authorization.ts",
+                  "./authorization-response.ts",
+              },
+
+              "security/mcp-auth-authorization/privilege-escalation_test.ts": {
+                  "../mcp-auth-foundation/auth-config.ts",
+                  "../mcp-auth-jwt/jwt-validator.ts",
+                  "../mcp-auth-jwt/jwks-provider.ts",
+                  "./tool-authorization.ts",
+                  "./authorization-response.ts",
+              },
+          }
+
+          approved_paths = {
+              Path(path).resolve()
+              for path in approved
+          }
+
+          evidence = []
+
+          for filename, allowed in approved.items():
+
+              file = Path(filename)
+
+              source = file.read_text()
+
+              imports = set(re.findall(
+                  r'\bfrom\s+["\']([^"\']+)["\']',
+                  source
+              ))
+
+              if imports != allowed:
+                  raise SystemExit(
+                      f"Unexpected import set: {filename}: {imports}"
+                  )
+
+              if re.search(
+                  r"\bimport\s*\(",
+                  source
+              ):
+                  raise SystemExit(
+                      f"Dynamic import prohibited: {filename}"
+                  )
+
+              if re.search(
+                  r'\bimport\s*["\']',
+                  source
+              ):
+                  raise SystemExit(
+                      f"Side-effect import prohibited: {filename}"
+                  )
+
+              for dependency in imports:
+
+                  target = (
+                      file.parent / dependency
+                  ).resolve()
+
+                  if target not in approved_paths:
+                      raise SystemExit(
+                          f"Unapproved dependency: {filename}"
+                      )
+
+              evidence.append(
+                  f"PASS: Local imports only: {filename}"
+              )
+
+              print(evidence[-1])
+
+          (report / "dependency-isolation.txt").write_text(
+              "\n".join(evidence) + "\n"
+          )
+
+          print("PASS: All twelve source import sets")
+          print("PASS: No new external dependencies")
+          PY
+
+      # ======================================================
+      # 10. EXACT 240-TEST INVENTORY
+      # ======================================================
+
+      - name: Verify exact security test inventory
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          report = Path(os.environ["REPORT_DIR"])
+
+          suites = [
+              (
+                  "security/mcp-auth-foundation/auth-config_test.ts",
+                  "AUTH-CFG",
+              ),
+              (
+                  "security/mcp-auth-metadata/auth-metadata_test.ts",
+                  "AUTH-META",
+              ),
+              (
+                  "security/mcp-auth-jwt/jwt-validator_test.ts",
+                  "AUTH-JWT",
+              ),
+              (
+                  "security/mcp-auth-jwt/jwks-provider_test.ts",
+                  "AUTH-JWKS",
+              ),
+              (
+                  "security/mcp-auth-authorization/tool-authorization_test.ts",
+                  "AUTH-TOOL",
+              ),
+              (
+                  "security/mcp-auth-authorization/privilege-escalation_test.ts",
+                  "AUTH-ESC",
+              ),
+          ]
+
+          evidence = []
+
+          for path, prefix in suites:
+
+              source = Path(path).read_text()
+
+              identifiers = re.findall(
+                  r'Deno\.test\s*\(\s*["\']('
+                  + re.escape(prefix)
+                  + r'-\d{2})\b',
+                  source,
+              )
+
+              expected = [
+                  f"{prefix}-{number:02d}"
+                  for number in range(1, 41)
+              ]
+
+              if sorted(identifiers) != sorted(expected):
+                  raise SystemExit(
+                      f"Invalid test inventory: {path}"
+                  )
+
+              if len(re.findall(
+                  r"\bDeno\.test\s*\(",
+                  source
+              )) != 40:
+                  raise SystemExit(
+                      f"Unexpected test count: {path}"
+                  )
+
+              if re.search(
+                  r"\b(?:ignore|only)\s*:\s*true",
+                  source
+              ):
+                  raise SystemExit(
+                      f"Skipped or exclusive test: {path}"
+                  )
+
+              evidence.extend(identifiers)
+
+              print(f"PASS: {prefix}: 40 exact test IDs")
+
+          expected_total = int(
+              os.environ["EXPECTED_EXECUTED_TESTS"]
+          )
+
+          if len(evidence) != expected_total:
+              raise SystemExit(
+                  "Incorrect total test inventory"
+              )
+
+          if len(set(evidence)) != expected_total:
+              raise SystemExit(
+                  "Duplicate test identifiers"
+              )
+
+          (report / "test-inventory.txt").write_text(
+              "\n".join(evidence) + "\n"
+          )
+
+          print("PASS: Exact 240-test inventory")
+          PY
+
+      # ======================================================
+      # 11. INSTALL PINNED DENO RUNTIME
+      # ======================================================
+
+      - name: Setup pinned Deno runtime
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+
+      - name: Verify Deno runtime version
+        run: |
+          set -euo pipefail
+
+          deno --version \
+            | tee "$REPORT_DIR/deno-version.txt"
+
+          actual="$(deno --version | head -n 1 | awk '{print $2}')"
+
+          test "$actual" = "$DENO_VERSION"
+
+          echo "PASS: Pinned Deno runtime $DENO_VERSION"
+
+      # ======================================================
+      # 12. COMPLETE TYPESCRIPT VALIDATION
+      # ======================================================
+
+      - name: Validate all twelve TypeScript sources
+        run: |
+          set -euo pipefail
+
+          deno check \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            "$AUTH_DIR/auth-config.ts" \
+            "$AUTH_DIR/auth-config_test.ts" \
+            "$METADATA_DIR/auth-metadata.ts" \
+            "$METADATA_DIR/auth-metadata_test.ts" \
+            "$JWT_DIR/jwt-validator.ts" \
+            "$JWT_DIR/jwks-provider.ts" \
+            "$JWT_DIR/jwt-validator_test.ts" \
+            "$JWT_DIR/jwks-provider_test.ts" \
+            "$AUTHORIZATION_DIR/tool-authorization.ts" \
+            "$AUTHORIZATION_DIR/authorization-response.ts" \
+            "$AUTHORIZATION_DIR/tool-authorization_test.ts" \
+            "$AUTHORIZATION_DIR/privilege-escalation_test.ts" \
+            2>&1 | tee "$REPORT_DIR/typescript-validation.txt"
+
+          echo "PASS: Complete TypeScript validation"
+
+      # ======================================================
+      # 13. AUTHENTICATION FOUNDATION REGRESSION
+      # ======================================================
+
+      - name: Execute 40 authentication foundation tests
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --deny-read \
+            --deny-ffi \
+            --deny-sys \
+            --junit-path="$REPORT_DIR/auth-config-junit.xml" \
+            "$AUTH_DIR/auth-config_test.ts" \
+            2>&1 | tee "$REPORT_DIR/auth-config-tests.txt"
+
+          echo "PASS: Authentication foundation regression"
+
+      # ======================================================
+      # 14. PROTECTED RESOURCE METADATA REGRESSION
+      # ======================================================
+
+      - name: Execute 40 protected resource metadata tests
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --deny-read \
+            --deny-ffi \
+            --deny-sys \
+            --junit-path="$REPORT_DIR/auth-metadata-junit.xml" \
+            "$METADATA_DIR/auth-metadata_test.ts" \
+            2>&1 | tee "$REPORT_DIR/auth-metadata-tests.txt"
+
+          echo "PASS: Protected resource metadata regression"
+
+      # ======================================================
+      # 15. JWT AND JWKS SECURITY REGRESSION
+      # ======================================================
+
+      - name: Execute 40 JWT cryptographic security tests
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --deny-read \
+            --deny-ffi \
+            --deny-sys \
+            --junit-path="$REPORT_DIR/jwt-validator-junit.xml" \
+            "$JWT_DIR/jwt-validator_test.ts" \
+            2>&1 | tee "$REPORT_DIR/jwt-validator-tests.txt"
+
+          echo "PASS: JWT cryptographic security regression"
+
+      - name: Execute 40 JWKS provider and cache tests
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --deny-read \
+            --deny-ffi \
+            --deny-sys \
+            --junit-path="$REPORT_DIR/jwks-provider-junit.xml" \
+            "$JWT_DIR/jwks-provider_test.ts" \
+            2>&1 | tee "$REPORT_DIR/jwks-provider-tests.txt"
+
+          echo "PASS: JWKS provider and cache regression"
+
+      # ======================================================
+      # 16. NEW AUTHORIZATION SECURITY TESTS
+      # ======================================================
+
+      - name: Execute 40 tool authorization security tests
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --deny-read \
+            --deny-ffi \
+            --deny-sys \
+            --junit-path="$REPORT_DIR/tool-authorization-junit.xml" \
+            "$AUTHORIZATION_DIR/tool-authorization_test.ts" \
+            2>&1 | tee "$REPORT_DIR/tool-authorization-tests.txt"
+
+          echo "PASS: Tool authorization security tests"
+
+      - name: Execute 40 privilege escalation security tests
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --cached-only \
+            --no-prompt \
+            --deny-net \
+            --deny-env \
+            --deny-run \
+            --deny-write \
+            --deny-read \
+            --deny-ffi \
+            --deny-sys \
+            --junit-path="$REPORT_DIR/privilege-escalation-junit.xml" \
+            "$AUTHORIZATION_DIR/privilege-escalation_test.ts" \
+            2>&1 | tee "$REPORT_DIR/privilege-escalation-tests.txt"
+
+          echo "PASS: Privilege escalation security tests"
+
+      # ======================================================
+      # 17. EXACT JUNIT RESULT VERIFICATION
+      # ======================================================
+
+      - name: Verify all 240 security test results
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          import json
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report = Path(os.environ["REPORT_DIR"])
+
+          suites = [
+              (
+                  "auth-config-junit.xml",
+                  "AUTH-CFG",
+                  "regression"
+              ),
+              (
+                  "auth-metadata-junit.xml",
+                  "AUTH-META",
+                  "regression"
+              ),
+              (
+                  "jwt-validator-junit.xml",
+                  "AUTH-JWT",
+                  "regression"
+              ),
+              (
+                  "jwks-provider-junit.xml",
+                  "AUTH-JWKS",
+                  "regression"
+              ),
+              (
+                  "tool-authorization-junit.xml",
+                  "AUTH-TOOL",
+                  "new"
+              ),
+              (
+                  "privilege-escalation-junit.xml",
+                  "AUTH-ESC",
+                  "new"
+              ),
+          ]
+
+          results = []
+
+          for filename, prefix, category in suites:
+
+              file = report / filename
+
+              if not file.is_file():
+                  raise SystemExit(
+                      f"Missing JUnit evidence: {filename}"
+                  )
+
+              root = ET.parse(file).getroot()
+
+              cases = list(root.iter("testcase"))
+
+              if len(cases) != 40:
+                  raise SystemExit(
+                      f"Unexpected JUnit count: {prefix}"
+                  )
+
+              identifiers = []
+
+              for case in cases:
+
+                  name = case.attrib.get("name", "")
+
+                  match = re.match(
+                      re.escape(prefix) + r"-\d{2}\b",
+                      name
+                  )
+
+                  if not match:
+                      raise SystemExit(
+                          f"Unexpected test name: {name}"
+                      )
+
+                  identifiers.append(match.group(0))
+
+                  for tag in [
+                      "failure",
+                      "error",
+                      "skipped"
+                  ]:
+
+                      if case.find(tag) is not None:
+                          raise SystemExit(
+                              f"Non-passing test: {name}"
+                          )
+
+              expected = {
+                  f"{prefix}-{number:02d}"
+                  for number in range(1, 41)
+              }
+
+              if set(identifiers) != expected:
+                  raise SystemExit(
+                      f"JUnit inventory mismatch: {prefix}"
+                  )
+
+              if len(set(identifiers)) != 40:
+                  raise SystemExit(
+                      f"Duplicate JUnit tests: {prefix}"
+                  )
+
+              for suite in root.iter("testsuite"):
+
+                  for field in [
+                      "failures",
+                      "errors",
+                      "skipped"
+                  ]:
+
+                      if int(suite.attrib.get(field, "0")) != 0:
+                          raise SystemExit(
+                              f"JUnit suite failure: {prefix}"
+                          )
+
+              results.append({
+                  "suite": prefix,
+                  "category": category,
+                  "expected": 40,
+                  "passed": 40,
+                  "failed": 0,
+                  "skipped": 0,
+              })
+
+              print(f"PASS: {prefix}: 40/40")
+
+          executed = sum(
+              item["passed"]
+              for item in results
+          )
+
+          regression = sum(
+              item["passed"]
+              for item in results
+              if item["category"] == "regression"
+          )
+
+          new_tests = sum(
+              item["passed"]
+              for item in results
+              if item["category"] == "new"
+          )
+
+          historical = int(
+              os.environ["HISTORICAL_CONTROLS"]
+          )
+
+          baseline = historical + regression
+          cumulative = historical + executed
+
+          if executed != 240:
+              raise SystemExit(
+                  "Incorrect executed test total"
+              )
+
+          if regression != 160:
+              raise SystemExit(
+                  "Incorrect regression test total"
+              )
+
+          if new_tests != 80:
+              raise SystemExit(
+                  "Incorrect new test total"
+              )
+
+          if baseline != 280:
+              raise SystemExit(
+                  "Incorrect historical baseline"
+              )
+
+          if cumulative != 360:
+              raise SystemExit(
+                  "Incorrect cumulative control total"
+              )
+
+          summary = {
+              "baseline_controls": baseline,
+              "historical_controls_not_rerun": historical,
+              "regression_tests_passed": regression,
+              "new_tests_passed": new_tests,
+              "executed_tests": executed,
+              "failed_tests": 0,
+              "skipped_tests": 0,
+              "cumulative_controls": cumulative,
+              "suites": results,
+              "production_authorization_granted": False,
+              "production_deployment_performed": False,
+              "real_tokens_issued": False,
+              "supabase_configuration_modified": False,
+              "protected_tool_execution_enabled": False,
+          }
+
+          (report / "unified-test-results.json").write_text(
+              json.dumps(summary, indent=2) + "\n"
+          )
+
+          print("PASS: All 240 executed tests")
+          print("PASS: All 160 regression tests")
+          print("PASS: All 80 new authorization tests")
+          print("PASS: Cumulative validated controls: 360")
+          PY
+
+      # ======================================================
+      # 18. FINAL SOURCE AND REPOSITORY INTEGRITY
+      # ======================================================
+
+      - name: Verify final repository integrity
+        run: |
+          set -euo pipefail
+
+          sha256sum \
+            --check \
+            "$REPORT_DIR/source-integrity.sha256"
+
+          git diff --exit-code
+
+          git diff --cached --exit-code
+
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+          python3 - <<'PY'
+          import os
+          import subprocess
+
+          report = os.environ["REPORT_DIR"] + "/"
+
+          raw = subprocess.check_output([
+              "git",
+              "ls-files",
+              "--others",
+              "--exclude-standard",
+              "-z",
+          ])
+
+          for entry in raw.split(b"\0"):
+
+              if not entry:
+                  continue
+
+              path = entry.decode("utf-8")
+
+              if not path.startswith(report):
+                  raise SystemExit(
+                      f"Unexpected generated file: {path}"
+                  )
+
+          print("PASS: No unauthorized generated files")
+          PY
+
+          echo "PASS: Final source integrity"
+          echo "PASS: All thirteen SHA256 entries verified"
+
+      # ======================================================
+      # 19. GENERATE SECURITY GATE EVIDENCE
+      # ======================================================
+
+      - name: Generate unified authorization security evidence
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import json
+          from pathlib import Path
+
+          report = Path(os.environ["REPORT_DIR"])
+
+          results = json.loads(
+              (report / "unified-test-results.json").read_text()
+          )
+
+          required = {
+              "baseline_controls": 280,
+              "historical_controls_not_rerun": 120,
+              "regression_tests_passed": 160,
+              "new_tests_passed": 80,
+              "executed_tests": 240,
+              "failed_tests": 0,
+              "skipped_tests": 0,
+              "cumulative_controls": 360,
+          }
+
+          for key, expected in required.items():
+
+              if results.get(key) != expected:
+                  raise SystemExit(
+                      f"Security evidence mismatch: {key}"
+                  )
+
+          for flag in [
+              "production_authorization_granted",
+              "production_deployment_performed",
+              "real_tokens_issued",
+              "supabase_configuration_modified",
+              "protected_tool_execution_enabled",
+          ]:
+
+              if results.get(flag) is not False:
+                  raise SystemExit(
+                      f"Unsafe production flag: {flag}"
+                  )
+
+          gate = {
+              "module": "10.6.2.5.1.9.2.3.5.5",
+              "workflow_version": "1.0.0",
+              "candidate_commit": os.environ["GITHUB_SHA"],
+              "baseline_commit": os.environ["BASELINE_COMMIT"],
+              "gate": "PASS",
+              "source_integrity": "PASS",
+              "typescript_validation": "PASS",
+              "dependency_isolation": "PASS",
+              "authorization_security_tests": "PASS",
+              "privilege_escalation_tests": "PASS",
+              "test_results": results,
+              "provider_token_profile_verified": False,
+              "live_provider_compatibility_verified": False,
+              "runtime_authentication_integrated": False,
+              "protected_tools_enabled": False,
+              "production_authorization_granted": False,
+          }
+
+          (report / "security-gate.json").write_text(
+              json.dumps(gate, indent=2) + "\n"
+          )
+
+          print("PASS: Unified authorization security evidence")
+          PY
+
+      # ======================================================
+      # 20. UPLOAD VALIDATION ARTIFACT
+      # ======================================================
+
+      - name: Upload authorization security evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: worknely-mcp-authorization-security-report
+          path: reports/worknely-auth-authorization/
+          if-no-files-found: error
+          retention-days: 30
+
+      # ======================================================
+      # 21. FINAL AUTHORIZATION SECURITY GATE
+      # ======================================================
+
+      - name: Final Authorization Security Gate
+        if: always()
+        env:
+          PRIOR_JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+
+          if [ "$PRIOR_JOB_STATUS" != "success" ]; then
+
+            echo "::error::A previous security validation step failed"
+
+            {
+              echo "## Worknely Authorization Security Gate"
+              echo ""
+              echo "**Status: FAILED**"
+              echo ""
+              echo "Production deployment: BLOCKED"
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import os
+          import json
+          from pathlib import Path
+
+          report = Path(os.environ["REPORT_DIR"])
+
+          gate_file = report / "security-gate.json"
+
+          if not gate_file.is_file():
+              raise SystemExit(
+                  "Missing final security gate evidence"
+              )
+
+          gate = json.loads(gate_file.read_text())
+
+          if gate.get("gate") != "PASS":
+              raise SystemExit(
+                  "Security gate did not pass"
+              )
+
+          if gate.get("candidate_commit") != os.environ["GITHUB_SHA"]:
+              raise SystemExit(
+                  "Candidate commit mismatch"
+              )
+
+          if gate.get("baseline_commit") != os.environ["BASELINE_COMMIT"]:
+              raise SystemExit(
+                  "Baseline commit mismatch"
+              )
+
+          for field in [
+              "production_authorization_granted",
+              "runtime_authentication_integrated",
+              "protected_tools_enabled",
+          ]:
+
+              if gate.get(field) is not False:
+                  raise SystemExit(
+                      f"Unexpected production flag: {field}"
+                  )
+
+          results = gate["test_results"]
+
+          expected = {
+              "baseline_controls": 280,
+              "historical_controls_not_rerun": 120,
+              "regression_tests_passed": 160,
+              "new_tests_passed": 80,
+              "executed_tests": 240,
+              "failed_tests": 0,
+              "skipped_tests": 0,
+              "cumulative_controls": 360,
+          }
+
+          for field, value in expected.items():
+
+              if results.get(field) != value:
+                  raise SystemExit(
+                      f"Final gate mismatch: {field}"
+                  )
+
+          print("PASS: Final Authorization Security Gate")
+          PY
+
+          {
+            echo "## Worknely Authorization Security Gate"
+            echo ""
+            echo "**Status: SUCCESS**"
+            echo ""
+            echo "| Security component | Result |"
+            echo "|---|---:|"
+            echo "| Historical controls not rerun | 120 |"
+            echo "| Authentication Foundation | 40/40 |"
+            echo "| Protected Resource Metadata | 40/40 |"
+            echo "| JWT Cryptographic Security | 40/40 |"
+            echo "| JWKS Provider and Cache | 40/40 |"
+            echo "| Tool Authorization | 40/40 |"
+            echo "| Privilege Escalation | 40/40 |"
+            echo "| Regression tests | 160/160 |"
+            echo "| New authorization tests | 80/80 |"
+            echo "| Executed tests | 240/240 |"
+            echo "| Failed tests | 0 |"
+            echo "| Skipped tests | 0 |"
+            echo "| Cumulative validated controls | 360/360 |"
+            echo ""
+            echo "### Production restrictions"
+            echo ""
+            echo "- Supabase configuration: UNCHANGED"
+            echo "- Real token issuance: NOT PERFORMED"
+            echo "- Runtime integration: NOT PERFORMED"
+            echo "- Protected tool execution: DISABLED"
+            echo "- Production deployment: BLOCKED"
+            echo ""
+            echo "Candidate commit: $GITHUB_SHA"
+            echo ""
+            echo "Baseline commit: $BASELINE_COMMIT"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "PASS: Historical baseline preserved"
+          echo "PASS: 160 regression tests"
+          echo "PASS: 80 new authorization security tests"
+          echo "PASS: 240 executed tests"
+          echo "PASS: Cumulative validated controls: 360/360"
+          echo "Production deployment: NOT PERFORMED"
+
+# ============================================================
+# END - AUTHORIZATION UNIFIED SECURITY VALIDATION V1.0.0
+#
+# All 21 workflow sections.
+# Twelve approved source hashes.
+# Thirteen SHA256 integrity entries.
+# Exact five-file candidate change allowlist.
+# Complete historical baseline tree preservation.
+# Six independent security test suites.
+# 240 executed Deno tests.
+# 120 historical controls not rerun.
+# Cumulative validation target: 360.
+#
+# Read-only repository permissions.
+# No production credentials.
+# No external test dependencies.
+# No network access during Deno test execution.
+# No Supabase CLI.
+# No database access.
+# No Supabase configuration changes.
+# No real OAuth token issuance.
+# No protected tool execution.
+# No production deployment.
+#
+# Production Authorization: NOT GRANTED
+# ============================================================
