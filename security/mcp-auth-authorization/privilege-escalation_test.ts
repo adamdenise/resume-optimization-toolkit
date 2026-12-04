@@ -1,13 +1,14 @@
 // ============================================================
 // WORKNELY MCP PRIVILEGE ESCALATION SECURITY TESTS
-// Module: 10.6.2.5.1.9.2.3.5.4
-// Version: 1.0.0
+// Module: 10.6.2.5.1.9.2.3.5.5.1
+// Version: 1.0.1
 // Expected Tests: 40
 // IDs: AUTH-ESC-01 through AUTH-ESC-40
 // Historical Baseline: 280
 // Runtime: Deno / Native Web Crypto
 // Credentials: SYNTHETIC ONLY
 // Production Authorization: NOT GRANTED
+// Remediation: AUTH-ESC-13 TypeScript TS2345
 // ============================================================
 
 import {
@@ -59,7 +60,7 @@ import {
 // ============================================================
 
 const TEST = Object.freeze({
-  version: "1.0.0",
+  version: "1.0.1",
   expectedTests: 40,
   historicalBaseline: 280,
 
@@ -824,7 +825,12 @@ Deno.test("AUTH-ESC-13 engine configuration snapshot resists later caller mutati
   const base = configuration();
 
   const scopes = ["ats:analyze"];
-  const clientIds = [TEST.clientA];
+
+  // V1.0.1: Explicit mutable string array.
+  // Prevents TS2345 caused by literal UUID inference.
+  // Security assertions and mutation behavior remain unchanged.
+
+  const clientIds: string[] = [TEST.clientA];
 
   const mutable = {
     ...base,
@@ -1821,7 +1827,12 @@ Deno.test("AUTH-ESC-40 all approved scopes cannot activate account admin or prod
 });
 
 // ============================================================
-// END - PRIVILEGE ESCALATION SECURITY TESTS V1.0.0
+// END - PRIVILEGE ESCALATION SECURITY TESTS V1.0.1
+//
+// Remediation:
+// AUTH-ESC-13 explicit clientIds: string[] declaration.
+// TS2345 literal UUID inference compatibility fix.
+// No security assertions removed or weakened.
 //
 // Expected inventory: 40 Deno tests.
 // AUTH-ESC-01 through AUTH-ESC-40.
