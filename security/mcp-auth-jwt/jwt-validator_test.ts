@@ -2,6 +2,7 @@
 // WORKNELY MCP JWT CRYPTOGRAPHIC SECURITY TESTS
 // Module: 10.6.2.5.1.9.2.3.4.3.1
 // Version: 1.0.0
+// Security Remediation: V1.0.2
 // Target Engine: JWT Validator V1.0.0
 // Expected Tests: 40
 // Runtime: Deno / Native Web Crypto
@@ -86,11 +87,8 @@ const TEST = Object.freeze({
 // ============================================================
 
 function assert(
-
   condition: unknown,
-
   message = "JWT security assertion failed"
-
 ): asserts condition {
 
   if (!condition) {
@@ -102,11 +100,8 @@ function assert(
 }
 
 function equal(
-
   actual: unknown,
-
   expected: unknown
-
 ): void {
 
   assert(
@@ -120,11 +115,8 @@ function equal(
 }
 
 function rejects(
-
   operation: () => unknown,
-
   expected: JwtValidationErrorCode
-
 ): void {
 
   let caught = false;
@@ -165,9 +157,7 @@ function rejects(
 // ============================================================
 
 function configuredAuth(
-
   overrides: Record<string, string> = {}
-
 ): ConfiguredAuthConfig {
 
   const values: Record<string, string> = {
@@ -328,9 +318,7 @@ function fixture():
 // ============================================================
 
 function claims(
-
   overrides: Record<string, unknown> = {}
-
 ): Record<string, unknown> {
 
   return {
@@ -360,9 +348,7 @@ function claims(
 }
 
 function header(
-
   overrides: Record<string, unknown> = {}
-
 ): Record<string, unknown> {
 
   return {
@@ -380,9 +366,7 @@ function header(
 }
 
 function encodeJson(
-
   value: unknown
-
 ): string {
 
   return encodeBase64Url(
@@ -404,13 +388,9 @@ function encodeJson(
 // ============================================================
 
 async function signEncoded(
-
   encodedHeader: string,
-
   encodedPayload: string,
-
   privateKey?: CryptoKey
-
 ): Promise<string> {
 
   const current = await fixture();
@@ -448,11 +428,8 @@ async function signEncoded(
 }
 
 async function token(
-
   claimOverrides: Record<string, unknown> = {},
-
   headerOverrides: Record<string, unknown> = {}
-
 ): Promise<string> {
 
   return await signEncoded(
@@ -470,17 +447,11 @@ async function token(
 // ============================================================
 
 async function rejectedToken(
-
   input: unknown,
-
   expected: JwtValidationErrorCode,
-
   jwks?: string,
-
   config: AuthConfig = configuredAuth(),
-
   now: number = TEST.now
-
 ): Promise<void> {
 
   const current = await fixture();
@@ -516,11 +487,8 @@ async function rejectedToken(
 }
 
 async function rejectedClaims(
-
   overrides: Record<string, unknown>,
-
   expected: JwtValidationErrorCode
-
 ): Promise<void> {
 
   await rejectedToken(
@@ -534,11 +502,8 @@ async function rejectedClaims(
 }
 
 async function rejectedHeader(
-
   overrides: Record<string, unknown>,
-
   expected: JwtValidationErrorCode
-
 ): Promise<void> {
 
   await rejectedToken(
@@ -552,9 +517,7 @@ async function rejectedHeader(
 }
 
 async function alteredJwks(
-
   overrides: Record<string, unknown>
-
 ): Promise<string> {
 
   const current = await fixture();
@@ -1467,9 +1430,29 @@ Deno.test("AUTH-JWT-25 reject unsafe key usage and references", async () => {
 
 });
 
+// ============================================================
+// AUTH-JWT-26
+// P-256 SECURITY TEST HARDENING V1.0.2
+//
+// Preserve all original negative cases.
+// Add independent standardized field boundary vectors.
+// Reject nonzero points outside the curve.
+// Verify rejection before Web Crypto import.
+// Preserve positive validation of legitimate public keys.
+//
+// No new Deno.test identifiers.
+// No changes to the 40-test inventory.
+// ============================================================
+
 Deno.test("AUTH-JWT-26 reject malformed elliptic-curve coordinates", async () => {
 
   const validToken = await token();
+
+  const current = await fixture();
+
+  // --------------------------------------------------------
+  // A. ORIGINAL NEGATIVE SECURITY CASES
+  // --------------------------------------------------------
 
   await rejectedToken(
 
@@ -1518,6 +1501,432 @@ Deno.test("AUTH-JWT-26 reject malformed elliptic-curve coordinates", async () =>
       y: zero
 
     })
+
+  );
+
+  // --------------------------------------------------------
+  // B. INDEPENDENT P-256 FIELD BOUNDARY VECTORS
+  //
+  // These constants are independent test vectors.
+  // They are not imported from the validator.
+  // --------------------------------------------------------
+
+  const fieldPrimeHex =
+
+    "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff";
+
+  const fieldPrimePlusOneHex =
+
+    "ffffffff00000001000000000000000000000001000000000000000000000000";
+
+  const maximumCoordinateHex =
+
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+  function encodeCoordinateHex(
+
+    hex: string
+
+  ): string {
+
+    assert(
+
+      /^[0-9a-f]{64}$/.test(hex),
+
+      "Invalid independent P-256 test vector"
+
+    );
+
+    const bytes = new Uint8Array(32);
+
+    for (
+
+      let index = 0;
+
+      index < bytes.length;
+
+      index++
+
+    ) {
+
+      bytes[index] = Number.parseInt(
+
+        hex.slice(index * 2, index * 2 + 2),
+
+        16
+
+      );
+
+    }
+
+    return encodeBase64Url(bytes);
+
+  }
+
+  const fieldPrime = encodeCoordinateHex(
+
+    fieldPrimeHex
+
+  );
+
+  const fieldPrimePlusOne = encodeCoordinateHex(
+
+    fieldPrimePlusOneHex
+
+  );
+
+  const maximumCoordinate = encodeCoordinateHex(
+
+    maximumCoordinateHex
+
+  );
+
+  const oneBytes = new Uint8Array(32);
+
+  oneBytes[31] = 1;
+
+  const one = encodeBase64Url(oneBytes);
+
+  // Confirm all mathematical test vectors use valid
+  // canonical Base64URL encodings of exactly 32 bytes.
+
+  for (const coordinate of [
+
+    zero,
+
+    one,
+
+    fieldPrime,
+
+    fieldPrimePlusOne,
+
+    maximumCoordinate
+
+  ]) {
+
+    equal(
+
+      decodeBase64Url(coordinate, 32).length,
+
+      32
+
+    );
+
+  }
+
+  assert(
+
+    fieldPrime !== fieldPrimePlusOne,
+
+    "Boundary vectors must remain distinct"
+
+  );
+
+  assert(
+
+    fieldPrimePlusOne !== maximumCoordinate,
+
+    "Maximum coordinate vector must remain distinct"
+
+  );
+
+  // --------------------------------------------------------
+  // C. DIRECT PRE-IMPORT AND END-TO-END REJECTION
+  //
+  // P-256 field elements must satisfy:
+  // 0 <= coordinate < p
+  //
+  // The point (1,1) is within the field but does not
+  // satisfy the standardized P-256 curve equation.
+  // --------------------------------------------------------
+
+  const invalidPoints = [
+
+    {
+
+      name: "all-zero affine point",
+
+      coordinates: {
+
+        x: zero,
+
+        y: zero
+
+      }
+
+    },
+
+    {
+
+      name: "X coordinate equal to field prime",
+
+      coordinates: {
+
+        x: fieldPrime
+
+      }
+
+    },
+
+    {
+
+      name: "Y coordinate equal to field prime",
+
+      coordinates: {
+
+        y: fieldPrime
+
+      }
+
+    },
+
+    {
+
+      name: "X coordinate greater than field prime",
+
+      coordinates: {
+
+        x: fieldPrimePlusOne
+
+      }
+
+    },
+
+    {
+
+      name: "Y coordinate greater than field prime",
+
+      coordinates: {
+
+        y: fieldPrimePlusOne
+
+      }
+
+    },
+
+    {
+
+      name: "maximum 256-bit X coordinate",
+
+      coordinates: {
+
+        x: maximumCoordinate
+
+      }
+
+    },
+
+    {
+
+      name: "maximum 256-bit Y coordinate",
+
+      coordinates: {
+
+        y: maximumCoordinate
+
+      }
+
+    },
+
+    {
+
+      name: "nonzero off-curve point (1,1)",
+
+      coordinates: {
+
+        x: one,
+
+        y: one
+
+      }
+
+    }
+
+  ] as const;
+
+  for (const testCase of invalidPoints) {
+
+    const invalidJwks = await alteredJwks(
+
+      testCase.coordinates
+
+    );
+
+    try {
+
+      // Direct selection must reject malformed mathematical
+      // points before any Web Crypto import or verification.
+
+      rejects(
+
+        () => selectVerificationJwk(
+
+          invalidJwks,
+
+          TEST.keyId
+
+        ),
+
+        "KEY_IMPORT_FAILED"
+
+      );
+
+      // The complete validator must also fail closed.
+      // No verified identity may be returned.
+
+      await rejectedToken(
+
+        validToken,
+
+        "KEY_IMPORT_FAILED",
+
+        invalidJwks
+
+      );
+
+    } catch (error) {
+
+      throw new Error(
+
+        `P-256 security case failed: ${testCase.name}`,
+
+        { cause: error }
+
+      );
+
+    }
+
+  }
+
+  // --------------------------------------------------------
+  // D. POSITIVE CONTROL: VALID GENERATED P-256 KEY
+  // --------------------------------------------------------
+
+  const validKey = selectVerificationJwk(
+
+    current.jwks,
+
+    TEST.keyId
+
+  );
+
+  equal(validKey.kty, "EC");
+
+  equal(validKey.crv, "P-256");
+
+  equal(validKey.alg, "ES256");
+
+  equal(validKey.x, current.publicJwk.x);
+
+  equal(validKey.y, current.publicJwk.y);
+
+  equal(validKey.ext, false);
+
+  assert(
+
+    !Object.hasOwn(validKey, "d"),
+
+    "Private key material must not be returned"
+
+  );
+
+  // --------------------------------------------------------
+  // E. POSITIVE CONTROL: STANDARD P-256 GENERATOR
+  //
+  // Independent known valid public point.
+  // Selection only; no private key or signing operation.
+  // --------------------------------------------------------
+
+  const generatorX = encodeCoordinateHex(
+
+    "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+
+  );
+
+  const generatorY = encodeCoordinateHex(
+
+    "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+
+  );
+
+  const generatorJwks = await alteredJwks({
+
+    x: generatorX,
+
+    y: generatorY
+
+  });
+
+  const generatorKey = selectVerificationJwk(
+
+    generatorJwks,
+
+    TEST.keyId
+
+  );
+
+  equal(generatorKey.x, generatorX);
+
+  equal(generatorKey.y, generatorY);
+
+  equal(generatorKey.crv, "P-256");
+
+  // --------------------------------------------------------
+  // F. END-TO-END POSITIVE REGRESSION
+  //
+  // Legitimate tokens must remain valid after hardening.
+  // Cryptographic validation must not grant authorization.
+  // --------------------------------------------------------
+
+  const validResult = await validateJwt(
+
+    validToken,
+
+    current.jwks,
+
+    configuredAuth(),
+
+    TEST.now
+
+  );
+
+  assert(
+
+    validResult.valid === true,
+
+    "Valid P-256 token rejected after security hardening"
+
+  );
+
+  equal(
+
+    validResult.identity.signatureVerified,
+
+    true
+
+  );
+
+  equal(
+
+    validResult.identity.claimsVerified,
+
+    true
+
+  );
+
+  equal(
+
+    validResult.identity.authorizationGranted,
+
+    false
+
+  );
+
+  equal(
+
+    validResult.identity.productionAuthorizationGranted,
+
+    false
 
   );
 
@@ -2305,9 +2714,23 @@ Deno.test("AUTH-JWT-40 production authorization remains disabled", () => {
 
 // ============================================================
 // END - JWT CRYPTOGRAPHIC SECURITY TESTS V1.0.0
+// Security Remediation V1.0.2
 //
 // Expected inventory:
 // AUTH-JWT-01 through AUTH-JWT-40
+//
+// AUTH-JWT-26 enhanced coverage:
+// - Original malformed coordinate cases preserved.
+// - Independent P-256 field boundary vectors.
+// - Rejection of coordinates equal to p.
+// - Rejection of coordinates greater than p.
+// - Rejection of maximum 256-bit coordinates.
+// - Rejection of nonzero off-curve points.
+// - Direct pre-import validation.
+// - End-to-end fail-closed validation.
+// - Valid generated public key positive control.
+// - Standard P-256 generator positive control.
+// - Valid token regression.
 //
 // Synthetic ephemeral cryptographic keys only.
 // Private keys are non-extractable.
