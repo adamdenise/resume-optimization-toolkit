@@ -1,7 +1,8 @@
 # ============================================================
 # WORKNELY MCP JWT & JWKS UNIFIED SECURITY VALIDATION
 # Module: 10.6.2.5.1.9.2.3.4.4
-# Workflow Version: 1.0.0
+# Workflow Version: 1.0.2
+# Security Remediation: P-256 Public Point Validation
 # JWT Validator Version: 1.0.0
 # JWKS Provider Version: 1.0.0
 # Historical Baseline: 200
@@ -67,11 +68,11 @@ env:
 
   METADATA_TEST_SHA: f258701c229d8dae20f60223130cb73f04b02858
 
-  JWT_VALIDATOR_SHA: 0db2d6b3cf50b37cdac02847fdcf6eaf78e8bea6
+  JWT_VALIDATOR_SHA: 44ec433f7f15981e2e2f5016b7299f00172a7cd0
 
   JWKS_PROVIDER_SHA: ce036b0909ae9365c4b0ddcbdf56ea4ba279bf56
 
-  JWT_TEST_SHA: cfbe77990b3975589318d0fc73aa9bbf7b564149
+  JWT_TEST_SHA: de0ffdba1e327f0d0f6127bafe7a3e0498852c32
 
   JWKS_TEST_SHA: 55afb49c9b29fde0980906cfbd3b0ae897ddea3e
 
@@ -409,6 +410,10 @@ jobs:
               directory / "jwks-provider.ts"
           ).read_text()
 
+          jwt_tests = (
+              directory / "jwt-validator_test.ts"
+          ).read_text()
+
           jwt_required = [
               'JWT_VALIDATOR_VERSION = "1.0.0"',
               'algorithm: "ES256"',
@@ -444,6 +449,21 @@ jobs:
               "productionAuthorizationGranted: false",
               "protectedToolsEnabled: false",
               "tokenIssuanceEnabled: false",
+
+              # V1.0.2 P-256 mathematical validation.
+              "P256_FIELD_PRIME",
+              "P256_CURVE_B",
+              "coordinateToBigInt",
+              "p256Modulo",
+              "validateP256PublicPoint",
+              "x >= P256_FIELD_PRIME",
+              "y >= P256_FIELD_PRIME",
+              "x === 0n",
+              "y === 0n",
+              "left !== right",
+              'reject("KEY_IMPORT_FAILED")',
+              "0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn",
+              "0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn",
           ]
 
           jwks_required = [
@@ -479,6 +499,23 @@ jobs:
               "productionAuthorizationGranted: false",
               "tokenIssuanceEnabled: false",
               "runtimeAuthenticationIntegrated: false",
+
+              # Shared P-256 validation boundary.
+              "selectVerificationJwk",
+          ]
+
+          jwt_test_required = [
+              "AUTH-JWT-26",
+              "fieldPrimeHex",
+              "fieldPrimePlusOneHex",
+              "maximumCoordinateHex",
+              "invalidPoints",
+              "nonzero off-curve point (1,1)",
+              "generatorX",
+              "generatorY",
+              "generatorKey",
+              "validResult",
+              "KEY_IMPORT_FAILED",
           ]
 
           evidence = []
@@ -486,6 +523,7 @@ jobs:
           for label, source, markers in [
               ("JWT", jwt, jwt_required),
               ("JWKS", jwks, jwks_required),
+              ("P256-TEST", jwt_tests, jwt_test_required),
           ]:
 
               for marker in markers:
@@ -498,6 +536,19 @@ jobs:
                   evidence.append(
                       f"PASS: {label}: {marker}"
                   )
+
+          # Verify the explicit P-256 validation call.
+          if not re.search(
+              r"validateP256PublicPoint\s*\(\s*xBytes\s*,\s*yBytes\s*\)",
+              jwt
+          ):
+              raise SystemExit(
+                  "Missing explicit P-256 public point validation"
+              )
+
+          evidence.append(
+              "PASS: Explicit P-256 public point validation call"
+          )
 
           forbidden = [
               r"\bDeno\.serve\s*\(",
@@ -534,6 +585,7 @@ jobs:
               f"PASS: {len(evidence)} static security markers"
           )
 
+          print("PASS: P-256 security remediation markers")
           print("PASS: No prohibited runtime operations")
           PY
 
@@ -940,7 +992,7 @@ jobs:
                   for field in [
                       "failures",
                       "errors",
-                      "skipped",
+                      "skipped"
                   ]:
 
                       if int(suite.attrib.get(field, "0")) != 0:
@@ -1103,7 +1155,7 @@ jobs:
 
           gate = {
               "module": "10.6.2.5.1.9.2.3.4",
-              "workflow_version": "1.0.0",
+              "workflow_version": "1.0.2",
               "candidate_commit": os.environ["GITHUB_SHA"],
               "baseline_commit": os.environ["BASELINE_COMMIT"],
               "gate": "PASS",
@@ -1249,8 +1301,13 @@ jobs:
           echo "Production deployment: NOT PERFORMED"
 
 # ============================================================
-# END - JWT & JWKS UNIFIED SECURITY VALIDATION V1.0.0
+# END - JWT & JWKS UNIFIED SECURITY VALIDATION V1.0.2
 #
+# P-256 mathematical public point validation.
+# Hardened AUTH-JWT-26 security coverage.
+# All 21 original workflow sections preserved.
+# All eight approved source hashes pinned.
+# Historical baseline preserved.
 # Read-only repository permissions.
 # No production credentials.
 # No Supabase CLI.
