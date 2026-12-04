@@ -1,7 +1,8 @@
 // ============================================================
 // WORKNELY MCP TOOL AUTHORIZATION SECURITY TESTS
 // Module: 10.6.2.5.1.9.2.3.5.3
-// Version: 1.0.0
+// Version: 1.0.1
+// Remediation: Sensitive Data Assertion Precision
 // Expected Tests: 40
 // Test IDs: AUTH-TOOL-01 through AUTH-TOOL-40
 // Historical Baseline: 280
@@ -103,7 +104,7 @@ const TEST = Object.freeze({
     "worknely_ats_analysis",
 
   version:
-    "1.0.0",
+    "1.0.1",
 
   expectedTests:
     40
@@ -738,9 +739,24 @@ async function assertHttpError(
   );
 }
 
+// ============================================================
+// 09.1. SENSITIVE DATA ASSERTION PRECISION V1.0.1
+//
+// Preserve all original credential and identity checks.
+//
+// The exact boolean policy declaration
+// stackTraceDisclosureAllowed: false
+// is not an exposed stack trace.
+//
+// The exception is restricted to an explicitly approved
+// status inspection. HTTP and JSON-RPC responses retain
+// the original unconditional stackTrace prohibition.
+// ============================================================
+
 function assertNoSensitiveData(
   serialized: string,
-  credential?: string
+  credential?: string,
+  allowDisabledStackTracePolicy = false
 ): void {
   const forbidden = [
     TEST.subject,
@@ -751,7 +767,6 @@ function assertNoSensitiveData(
     "privateKey",
     "signatureVerified",
     "claimsVerified",
-    "stackTrace",
     "foreignPrivateKey"
   ];
 
@@ -762,6 +777,69 @@ function assertNoSensitiveData(
       "Sensitive information exposed"
     );
   }
+
+  let inspected = serialized;
+
+  if (allowDisabledStackTracePolicy) {
+    const parsed: unknown =
+      JSON.parse(serialized);
+
+    assert(
+      typeof parsed === "object" &&
+        parsed !== null &&
+        !Array.isArray(parsed),
+      "Invalid security status structure"
+    );
+
+    const status =
+      parsed as Record<string, unknown>;
+
+    assert(
+      Object.hasOwn(
+        status,
+        "stackTraceDisclosureAllowed"
+      ),
+      "Missing stack trace disclosure policy"
+    );
+
+    equal(
+      status.stackTraceDisclosureAllowed,
+      false,
+      "Stack trace disclosure must remain disabled"
+    );
+
+    const exactPolicy =
+      '"stackTraceDisclosureAllowed":false';
+
+    const firstOccurrence =
+      serialized.indexOf(exactPolicy);
+
+    assert(
+      firstOccurrence !== -1,
+      "Expected exact disabled stack trace policy"
+    );
+
+    equal(
+      serialized.lastIndexOf(exactPolicy),
+      firstOccurrence,
+      "Duplicate stack trace disclosure policy"
+    );
+
+    // Remove only the single verified policy declaration.
+    // Every other stackTrace occurrence remains forbidden.
+
+    inspected =
+      serialized.slice(0, firstOccurrence) +
+      serialized.slice(
+        firstOccurrence + exactPolicy.length
+      );
+  }
+
+  excludes(
+    inspected,
+    "stackTrace",
+    "Stack trace information exposed"
+  );
 
   if (credential !== undefined) {
     excludes(
@@ -776,6 +854,36 @@ function assertNoSensitiveData(
       "Raw token exposed"
     );
   }
+}
+
+// ============================================================
+// 09.2. ASSERTION NEGATIVE CONTROL
+//
+// Used within AUTH-TOOL-40.
+// Does not introduce additional Deno test identifiers.
+// ============================================================
+
+function assertSensitiveDataRejected(
+  serialized: string,
+  credential?: string,
+  allowDisabledStackTracePolicy = false
+): void {
+  let rejected = false;
+
+  try {
+    assertNoSensitiveData(
+      serialized,
+      credential,
+      allowDisabledStackTracePolicy
+    );
+  } catch {
+    rejected = true;
+  }
+
+  assert(
+    rejected,
+    "Sensitive data assertion accepted unsafe content"
+  );
 }
 
 // ============================================================
@@ -2416,11 +2524,154 @@ Deno.test("AUTH-TOOL-40 complete scope satisfaction never enables production aut
           false
         );
 
+        // V1.0.1:
+        // Permit the exact disabled stack trace policy
+        // only for the authorization response status.
+        // All other status checks remain strict.
+
         assertNoSensitiveData(
           JSON.stringify(status),
-          credential
+          credential,
+          status === responseStatus
         );
       }
+
+      // ====================================================
+      // AUTH-TOOL-40 REMEDIATION REGRESSION CONTROLS
+      // ====================================================
+
+      const safePolicy = JSON.stringify({
+        stackTraceDisclosureAllowed: false
+      });
+
+      assertNoSensitiveData(
+        safePolicy,
+        credential,
+        true
+      );
+
+      // The exception must not be enabled by default.
+
+      assertSensitiveDataRejected(
+        safePolicy,
+        credential
+      );
+
+      // Actual stack trace content remains prohibited.
+
+      assertSensitiveDataRejected(
+        JSON.stringify({
+          stackTraceDisclosureAllowed: false,
+          stackTrace: "synthetic-stack-trace"
+        }),
+        credential,
+        true
+      );
+
+      // A true policy flag must never be accepted.
+
+      assertSensitiveDataRejected(
+        JSON.stringify({
+          stackTraceDisclosureAllowed: true
+        }),
+        credential,
+        true
+      );
+
+      // String values must not substitute for boolean false.
+
+      assertSensitiveDataRejected(
+        JSON.stringify({
+          stackTraceDisclosureAllowed: "false"
+        }),
+        credential,
+        true
+      );
+
+      // Null must not substitute for boolean false.
+
+      assertSensitiveDataRejected(
+        JSON.stringify({
+          stackTraceDisclosureAllowed: null
+        }),
+        credential,
+        true
+      );
+
+      // Missing policy must fail closed.
+
+      assertSensitiveDataRejected(
+        JSON.stringify({
+          status: "synthetic"
+        }),
+        credential,
+        true
+      );
+
+      // A nested declaration must not bypass the root check.
+
+      assertSensitiveDataRejected(
+        JSON.stringify({
+          nested: {
+            stackTraceDisclosureAllowed: false
+          }
+        }),
+        credential,
+        true
+      );
+
+      // Duplicate declarations remain prohibited.
+
+      assertSensitiveDataRejected(
+        '{"stackTraceDisclosureAllowed":false,' +
+        '"stackTraceDisclosureAllowed":false}',
+        credential,
+        true
+      );
+
+      // A second nested policy declaration is not exempt.
+
+      assertSensitiveDataRejected(
+        JSON.stringify({
+          stackTraceDisclosureAllowed: false,
+          nested: {
+            stackTraceDisclosureAllowed: false
+          }
+        }),
+        credential,
+        true
+      );
+
+      // Sensitive markers remain prohibited even when
+      // the legitimate policy declaration is present.
+
+      for (const sensitive of [
+        TEST.subject,
+        TEST.tokenId,
+        TEST.clientId,
+        TEST.foreignClientId,
+        TEST.keyId,
+        "privateKey",
+        "signatureVerified",
+        "claimsVerified",
+        "foreignPrivateKey",
+        "stackTrace",
+        credential,
+        credential.replace(/^Bearer /, "")
+      ]) {
+        assertSensitiveDataRejected(
+          JSON.stringify({
+            stackTraceDisclosureAllowed: false,
+            exposed: sensitive
+          }),
+          credential,
+          true
+        );
+      }
+
+      // ====================================================
+      // ORIGINAL PRODUCTION RESTRICTIONS
+      // ====================================================
 
       equal(
         moduleStatus.accountAccessEnabled,
@@ -2461,11 +2712,27 @@ Deno.test("AUTH-TOOL-40 complete scope satisfaction never enables production aut
 });
 
 // ============================================================
-// END - TOOL AUTHORIZATION SECURITY TESTS V1.0.0
+// END - TOOL AUTHORIZATION SECURITY TESTS V1.0.1
 //
 // Expected inventory: 40 Deno tests.
 //
 // AUTH-TOOL-01 through AUTH-TOOL-40.
+//
+// Sensitive Data Assertion Precision Remediation:
+//
+// Exact disabled stack trace policy exception.
+// Explicit boolean false enforcement.
+// Status-specific exception only.
+// Duplicate policy declaration rejection.
+// Nested policy declaration rejection.
+// Actual stack trace disclosure rejection.
+// Original credential disclosure checks preserved.
+// Original identity disclosure checks preserved.
+// Original cryptographic disclosure checks preserved.
+// Additional negative controls within AUTH-TOOL-40.
+// No new Deno test identifiers.
+// No skipped tests.
+// No exclusive tests.
 //
 // Independent expected tool policy matrix.
 // Seven individual scope authorization tests.
