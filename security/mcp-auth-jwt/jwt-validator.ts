@@ -2,8 +2,10 @@
 // WORKNELY MCP JWT & JWKS CRYPTOGRAPHIC VALIDATION ENGINE
 // Module: 10.6.2.5.1.9.2.3.4
 // Version: 1.0.0
+// Security Remediation: V1.0.2
 // Runtime: Deno / TypeScript / Web Crypto
 // Standards: RFC 7517 / 7518 / 7519 / 8725 / 9068
+// Public Key Validation: NIST SP 800-56A Rev. 3
 // Architecture: Isolated Fail-Closed JWT Validator
 // Production Authorization: NOT GRANTED
 // ============================================================
@@ -67,11 +69,8 @@ export const JWT_SECURITY_LIMITS = Object.freeze({
   maxScopeLength: 512,
 
   acceptedTokenTypes: Object.freeze([
-
     "at+jwt",
-
     "application/at+jwt"
-
   ] as const),
 
   productionAuthorizationGranted: false,
@@ -188,21 +187,13 @@ export interface VerifiedJwtIdentity {
 }
 
 export type JwtValidationResult =
-
   | Readonly<{
-
       valid: true;
-
       identity: VerifiedJwtIdentity;
-
     }>
-
   | Readonly<{
-
       valid: false;
-
       error: JwtValidationErrorCode;
-
     }>;
 
 interface ParsedJwt {
@@ -243,9 +234,7 @@ function own(
 ): unknown {
 
   return Object.hasOwn(record, key)
-
     ? record[key]
-
     : undefined;
 
 }
@@ -256,9 +245,7 @@ function own(
 // ============================================================
 
 export function encodeBase64Url(
-
   bytes: Uint8Array
-
 ): string {
 
   let binary = "";
@@ -270,21 +257,15 @@ export function encodeBase64Url(
   }
 
   return btoa(binary)
-
     .replace(/\+/g, "-")
-
     .replace(/\//g, "_")
-
     .replace(/=+$/g, "");
 
 }
 
 export function decodeBase64Url(
-
   value: unknown,
-
   maximumBytes: number
-
 ): Uint8Array<ArrayBuffer> {
 
   if (
@@ -317,9 +298,7 @@ export function decodeBase64Url(
   try {
 
     const base64 = value
-
       .replace(/-/g, "+")
-
       .replace(/_/g, "/");
 
     const padded = base64.padEnd(
@@ -375,9 +354,7 @@ export function decodeBase64Url(
 // ============================================================
 
 function decodeUtf8(
-
   bytes: Uint8Array<ArrayBuffer>
-
 ): string {
 
   try {
@@ -421,12 +398,9 @@ function decodeUtf8(
 // ============================================================
 
 export function parseStrictJson(
-
   text: string,
-
   maximumBytes: number =
     JWT_SECURITY_LIMITS.maxJwksBytes
-
 ): unknown {
 
   if (
@@ -731,7 +705,6 @@ export function parseStrictJson(
       primitive !== "null" &&
 
       !/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
-
         .test(primitive)
 
     ) {
@@ -770,9 +743,7 @@ export function parseStrictJson(
 // ============================================================
 
 function validateConfiguration(
-
   config: AuthConfig
-
 ): ConfiguredAuthConfig {
 
   if (config.mode === "disabled") {
@@ -880,11 +851,8 @@ function validateConfiguration(
 // ============================================================
 
 export function extractBearerToken(
-
   authorization: unknown,
-
   maximumBytes: number = 8192
-
 ): string {
 
   if (
@@ -929,9 +897,7 @@ export function extractBearerToken(
   }
 
   const match =
-
     /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i
-
       .exec(authorization);
 
   if (!match) {
@@ -950,9 +916,7 @@ export function extractBearerToken(
 // ============================================================
 
 function validateKeyId(
-
   value: unknown
-
 ): string {
 
   if (
@@ -982,9 +946,7 @@ function validateKeyId(
 // ============================================================
 
 function validateJoseHeader(
-
   value: unknown
-
 ): string {
 
   if (!isRecord(value)) {
@@ -1047,11 +1009,8 @@ function validateJoseHeader(
 // ============================================================
 
 function parseJwt(
-
   token: unknown,
-
   config: ConfiguredAuthConfig
-
 ): ParsedJwt {
 
   if (
@@ -1075,7 +1034,6 @@ function parseJwt(
   if (
 
     !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/
-
       .test(token)
 
   ) {
@@ -1186,17 +1144,166 @@ function parseJwt(
 }
 
 // ============================================================
+// 13A. P-256 PUBLIC KEY MATERIAL VALIDATION
+//
+// Security Remediation V1.0.2
+//
+// Validate public affine coordinates before Web Crypto import.
+//
+// P-256 / secp256r1:
+//   y² = x³ - 3x + b (mod p)
+//
+// Fixed standardized domain parameters.
+// No attacker-controlled curve parameters.
+// No private key operations.
+// No custom signature verification.
+// No external dependencies.
+//
+// P-256 has cofactor 1. Valid finite points belong to
+// its prime-order group.
+//
+// KEY_IMPORT_FAILED includes rejection of mathematically
+// invalid public key material during pre-import validation.
+// ============================================================
+
+const P256_FIELD_PRIME =
+
+  0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+
+const P256_CURVE_B =
+
+  0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
+
+function coordinateToBigInt(
+
+  bytes: Uint8Array
+
+): bigint {
+
+  if (
+
+    bytes.length !==
+      JWT_SECURITY_LIMITS.coordinateBytes
+
+  ) {
+
+    reject("INVALID_KEY");
+
+  }
+
+  let value = 0n;
+
+  for (const byte of bytes) {
+
+    value =
+
+      (value << 8n) | BigInt(byte);
+
+  }
+
+  return value;
+
+}
+
+function p256Modulo(
+
+  value: bigint
+
+): bigint {
+
+  const remainder =
+
+    value % P256_FIELD_PRIME;
+
+  return remainder < 0n
+
+    ? remainder + P256_FIELD_PRIME
+
+    : remainder;
+
+}
+
+function validateP256PublicPoint(
+
+  xBytes: Uint8Array,
+
+  yBytes: Uint8Array
+
+): void {
+
+  const x = coordinateToBigInt(xBytes);
+
+  const y = coordinateToBigInt(yBytes);
+
+  // Reject non-canonical field elements.
+  // Never reduce invalid input coordinates modulo p.
+
+  if (
+
+    x < 0n ||
+
+    y < 0n ||
+
+    x >= P256_FIELD_PRIME ||
+
+    y >= P256_FIELD_PRIME
+
+  ) {
+
+    reject("KEY_IMPORT_FAILED");
+
+  }
+
+  // Reject the invalid all-zero affine representation.
+
+  if (
+
+    x === 0n &&
+
+    y === 0n
+
+  ) {
+
+    reject("KEY_IMPORT_FAILED");
+
+  }
+
+  // Validate the standardized P-256 curve equation.
+  // All operands are public and bounded to 256-bit inputs.
+
+  const left = p256Modulo(
+
+    y * y
+
+  );
+
+  const right = p256Modulo(
+
+    x * x * x -
+
+    3n * x +
+
+    P256_CURVE_B
+
+  );
+
+  if (left !== right) {
+
+    reject("KEY_IMPORT_FAILED");
+
+  }
+
+}
+
+// ============================================================
 // 14. TRUSTED JWKS DOCUMENT PARSING
 // Input must originate from the trusted provider adapter.
 // This module does not perform network retrieval.
 // ============================================================
 
 export function selectVerificationJwk(
-
   jwksJson: string,
-
   keyId: string
-
 ): JsonWebKey {
 
   const approvedKeyId = validateKeyId(keyId);
@@ -1422,6 +1529,17 @@ export function selectVerificationJwk(
 
   }
 
+  // V1.0.2: Fail closed before returning public key material.
+  // Shared validation protects both JWT and JWKS consumers.
+
+  validateP256PublicPoint(
+
+    xBytes,
+
+    yBytes
+
+  );
+
   return {
 
     kty: "EC",
@@ -1444,13 +1562,12 @@ export function selectVerificationJwk(
 
 // ============================================================
 // 15. PUBLIC KEY IMPORT
-// Web Crypto validates elliptic-curve key material.
+// Explicit public point validation precedes Web Crypto import.
+// Native Web Crypto remains responsible for key import.
 // ============================================================
 
 async function importVerificationKey(
-
   jwk: JsonWebKey
-
 ): Promise<CryptoKey> {
 
   try {
@@ -1506,15 +1623,12 @@ async function importVerificationKey(
 // ============================================================
 // 16. CRYPTOGRAPHIC SIGNATURE VERIFICATION
 // JOSE ES256 raw R || S signature format.
-// No custom elliptic-curve arithmetic.
+// Native Web Crypto signature verification only.
 // ============================================================
 
 async function verifySignature(
-
   parsed: ParsedJwt,
-
   key: CryptoKey
-
 ): Promise<void> {
 
   let verified = false;
@@ -1558,9 +1672,7 @@ async function verifySignature(
 // ============================================================
 
 function numericDate(
-
   value: unknown
-
 ): number {
 
   if (
@@ -1586,13 +1698,9 @@ function numericDate(
 // ============================================================
 
 function claimIdentifier(
-
   value: unknown,
-
   maximumLength: number,
-
   error: JwtValidationErrorCode
-
 ): string {
 
   if (
@@ -1624,11 +1732,8 @@ function claimIdentifier(
 // ============================================================
 
 function validateAudience(
-
   value: unknown,
-
   expected: string
-
 ): string {
 
   if (value === expected) {
@@ -1660,13 +1765,9 @@ function validateAudience(
 // ============================================================
 
 function validateTokenTimes(
-
   payload: JsonRecord,
-
   config: ConfiguredAuthConfig,
-
   now: number
-
 ) {
 
   if (
@@ -1777,11 +1878,8 @@ function validateTokenTimes(
 // ============================================================
 
 function validateScopeClaim(
-
   value: unknown,
-
   config: ConfiguredAuthConfig
-
 ): readonly WorknelyScope[] {
 
   if (
@@ -1859,13 +1957,9 @@ function validateScopeClaim(
 // ============================================================
 
 function validateClaims(
-
   parsed: ParsedJwt,
-
   config: ConfiguredAuthConfig,
-
   now: number
-
 ): VerifiedJwtIdentity {
 
   const payload = parsed.payload;
@@ -1989,15 +2083,10 @@ function validateClaims(
 // ============================================================
 
 export async function verifyJwt(
-
   token: unknown,
-
   trustedJwksJson: string,
-
   configuration: AuthConfig,
-
   now: number = Math.floor(Date.now() / 1000)
-
 ): Promise<VerifiedJwtIdentity> {
 
   try {
@@ -2066,15 +2155,10 @@ export async function verifyJwt(
 // ============================================================
 
 export async function validateJwt(
-
   token: unknown,
-
   trustedJwksJson: string,
-
   configuration: AuthConfig,
-
   now: number = Math.floor(Date.now() / 1000)
-
 ): Promise<JwtValidationResult> {
 
   try {
@@ -2127,15 +2211,10 @@ export async function validateJwt(
 // ============================================================
 
 export async function validateBearerAuthorization(
-
   authorization: unknown,
-
   trustedJwksJson: string,
-
   configuration: AuthConfig,
-
   now: number = Math.floor(Date.now() / 1000)
-
 ): Promise<JwtValidationResult> {
 
   try {
@@ -2243,8 +2322,10 @@ export function getSafeJwtValidatorStatus() {
 
 // ============================================================
 // END - JWT & JWKS VALIDATION ENGINE V1.0.0
+// Security Remediation V1.0.2
 //
-// Native Web Crypto verification only.
+// Explicit P-256 public point validation.
+// Native Web Crypto signature verification.
 // No external dependencies.
 // No private key imports.
 // No token signing or issuance.
