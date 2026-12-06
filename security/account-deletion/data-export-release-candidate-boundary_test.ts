@@ -1,11 +1,12 @@
 // @ts-nocheck
-// Stage 06.9.2 V1.0.0; baseline 7525c575435f652e48b0967e174be4728c0f71f2
+// Stage 06.9.3 V1.0.0; baseline 3becb4e66f119646964ea8526dd19e5aadc22a31
+// Correct mock Blob byteLength and deterministic Date; RB03 tests independently predicted aggregate crossing.
 // Independent copied mock harness; original suite unchanged. Virtual clock, not real Safari.
 // deno test --allow-read=security/account-deletion/data-export-release-candidate.js security/account-deletion/data-export-release-candidate-boundary_test.ts
 const tests = [];
 const test=(name,fn)=>tests.push({name,fn});
 const assert=(v,m="assertion failed")=>{if(!v)throw Error(m)};
-const eq=(a,b)=>assert(JSON.stringify(a)===JSON.stringify(b),"unexpected result");
+const eq=(a,b)=>assert(JSON.stringify(a)===JSON.stringify(b),"actual="+JSON.stringify(a)+" expected="+JSON.stringify(b));
 const columns={resumes:"id,user_id,title,content,created_at,updated_at,design",career_analyses:"id,user_id,analysis_type,target_role,language,score,result,engine_version,created_at",job_applications:"id,user_id,company,job_title,location,job_url,employment_type,work_mode,status,applied_at,interview_at,follow_up_at,notes,created_at,updated_at"};
 function fixture(table,id="000001",owner="owner-a"){return Object.assign(Object.fromEntries(columns[table].split(",").map(k=>[k,null])),{id,user_id:owner});}
 function harness(source){
@@ -16,10 +17,10 @@ function harness(source){
  const window={worknelySupabase:client,WorknelyLocalization:{getLanguage:()=>language},addEventListener:(e,f)=>events[e]=f};
  const document={documentElement:{lang:"en"},getElementById:()=>null,dispatchEvent:e=>ready.push(e),body:{appendChild:a=>anchors.push(a)},createElement:()=>({style:{},click(){h.clickHook?.()},remove(){this.removed=true}})};
  const navigator={canShare:()=>!!h.share,share:args=>h.share(args)};
- class MockBlob{constructor(parts){this.text=parts.join("");this.size=new TextEncoder().encode(this.text).length}}
+ class MockBlob{constructor(parts){this.text=parts.join("");this.size=new TextEncoder().encode(this.text).byteLength}}
  class MockFile{constructor(parts,name){this.parts=parts;this.name=name}}
  class MockAbort{constructor(){const listeners=[];this.signal={addEventListener:(_,fn)=>listeners.push(fn)};this.abort=()=>listeners.forEach(fn=>fn())}}
- class MockDate extends Date{static now(){return now}}
+ class MockDate extends Date{constructor(...args){super(...(args.length?args:[now]))}static now(){return now}}
  new Function("window","document","navigator","URL","Blob","File","AbortController","performance","setTimeout","clearTimeout","CustomEvent","Date","TextEncoder",source)(window,document,navigator,{createObjectURL:b=>{const u="mock:"+ ++seq;urls.set(u,b);return u},revokeObjectURL:u=>{revoked.push(u);urls.delete(u)}},MockBlob,MockFile,MockAbort,{now:()=>now},(fn,ms)=>{const id=++seq;timers.set(id,{fn,at:now+ms});return id},id=>timers.delete(id),class{constructor(type,opts){this.type=type;this.detail=opts.detail}},MockDate,TextEncoder);
  h.api=window.WorknelyDataExportReleaseCandidate;return h;
 }
@@ -31,7 +32,10 @@ const ids=n=>Array.from({length:n},(_,i)=>fixture("resumes",String(i).padStart(6
 function pages(h,n,all=false){h.queryHook=q=>{const count=all||q.table==="resumes"?n:0;const start=q.cursor?Number(q.cursor)+1:0;return {data:Array.from({length:Math.max(0,Math.min(100,count-start))},(_,i)=>fixture(q.table,String(start+i).padStart(6,"0")))}}}
 test("RB01 exact 50000 rows",async s=>{const h=harness(s);pages(h,50000);const f=await h.prepare();assert(f.ok);eq(f.counts.resumes,50000);eq(h.queries.length,503);f.discard()});
 test("RB02 row 50001 denied",async s=>{const h=harness(s);pages(h,50001);const f=await h.prepare();eq(f.code,"EXPORT_LIMIT");eq(h.queries.length,501)});
-test("RB03 1503 pages with full rows",async s=>{const h=harness(s);pages(h,50000,true);const f=await h.prepare();eq(h.queries.length,1503);assert(f.ok||f.code==="EXPORT_LIMIT");if(f.ok)f.discard()});
+// Full 150000 rows cannot reach the page ceiling with this schema and aggregate budget.
+// Independently calculate first page crossing the compact UTF-8 limit, then require fail-closed.
+// Exact page ceiling remains unexercised; do not claim independent page-limit coverage.
+test("RB03 aggregate limit precedes 1503 page ceiling",async s=>{const h=harness(s);pages(h,50000,true);let bytes=0,expected=0,crossed=false;outer:for(const table of Object.keys(columns)){for(let start=0;start<=50000;start+=100){expected++;for(let i=start;i<Math.min(start+100,50000);i++){bytes+=new TextEncoder().encode(JSON.stringify(fixture(table,String(i).padStart(6,"0")))).byteLength;if(bytes>limit){crossed=true;break outer}}}}assert(crossed&&expected<1503);const f=await h.prepare();eq(f.code,"EXPORT_LIMIT");eq(h.queries.length,expected);eq(h.urls.size,0);assert(!f.download)});
 test("RB04 exact nested depth 16",async s=>{const h=harness(s),r=fixture("resumes");r.content=Array.from({length:16}).reduce(x=>[x],null);h.rows.resumes=[r];assert((await h.prepare()).ok)});
 test("RB05 nested depth 17 denied",async s=>{const h=harness(s),r=fixture("resumes");r.content=Array.from({length:17}).reduce(x=>[x],null);h.rows.resumes=[r];eq((await h.prepare()).code,"EXPORT_LIMIT")});
 test("RB06 exact 100000 nodes",async s=>{const h=harness(s),r=fixture("resumes");r.content=Array(99993).fill(null);h.rows.resumes=[r];assert((await h.prepare()).ok)});
