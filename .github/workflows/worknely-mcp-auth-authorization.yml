@@ -1,7 +1,7 @@
 # ============================================================
 # WORKNELY MCP AUTHORIZATION UNIFIED SECURITY VALIDATION
 # Module: 10.6.2.5.1.9.2.3.5.5.2
-# Workflow Version: 1.0.1
+# Workflow Version: 1.0.2
 # Historical Baseline: 280
 # Historical Controls Not Rerun: 120
 # Regression Tests: 160
@@ -9,7 +9,7 @@
 # Executed Tests: 240
 # Cumulative Target: 360
 # Production Authorization: NOT GRANTED
-# Remediation: AUTH-ESC-13 SHA Integrity Update
+# Remediation: Tool Authorization Test SHA Integrity Update
 # ============================================================
 
 name: Worknely MCP Authorization Security
@@ -74,7 +74,7 @@ env:
 
   AUTHORIZATION_RESPONSE_SHA: 25b5f390bbb71f97e84b867da467436c03918189
 
-  TOOL_AUTHORIZATION_TEST_SHA: 103ec4cd2992d3d6132ba423af4dfd32f08c9ec9
+  TOOL_AUTHORIZATION_TEST_SHA: 369658a1f3546d346219267a74e51d3fdd22d5c7
 
   PRIVILEGE_ESCALATION_TEST_SHA: f46e7c538e15ca3ecd61d26e418553519a83c339
 
@@ -1373,7 +1373,7 @@ jobs:
 
           gate = {
               "module": "10.6.2.5.1.9.2.3.5.5.2",
-              "workflow_version": "1.0.1",
+              "workflow_version": "1.0.2",
               "candidate_commit": os.environ["GITHUB_SHA"],
               "baseline_commit": os.environ["BASELINE_COMMIT"],
               "gate": "PASS",
@@ -1543,11 +1543,11 @@ jobs:
           echo "Production deployment: NOT PERFORMED"
 
 # ============================================================
-# END - AUTHORIZATION UNIFIED SECURITY VALIDATION V1.0.1
+# END - AUTHORIZATION UNIFIED SECURITY VALIDATION V1.0.2
 #
 # Remediation:
-# AUTH-ESC-13 TypeScript TS2345 compatibility fix.
-# Updated privilege-escalation_test.ts approved Git blob SHA.
+# Tool authorization test integrity synchronization.
+# Updated tool-authorization_test.ts approved Git blob SHA.
 # All eleven other approved source hashes unchanged.
 #
 # All 21 workflow sections.
