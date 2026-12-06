@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'">
+<title>Worknely RC.4 — Isolated Safari security fixture</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}
+body{margin:0 auto;padding:16px;max-width:760px}
+h1{font-size:1.55rem;line-height:1.25}h2{font-size:1.15rem;margin:0 0 8px}
+section{border:1px solid #8888;border-radius:12px;padding:14px;margin:12px 0}
+p{margin:8px 0}label{display:block;margin:10px 0}
+button,select{font:inherit;min-height:44px;padding:8px 12px;max-width:100%;margin:3px 0}
+button{border:1px solid currentColor;border-radius:7px;cursor:pointer}
+button:disabled{opacity:.55;cursor:not-allowed}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #7957ee;outline-offset:3px}
+input[type=checkbox]{width:22px;height:22px;vertical-align:middle}
+.controls{display:flex;flex-wrap:wrap;gap:6px}
+pre,textarea{white-space:pre-wrap;overflow-wrap:anywhere;box-sizing:border-box;width:100%;font-size:.86rem}
+textarea{min-height:220px}small{display:block}
+[hidden]{display:none!important}
+</style>
+<script defer src="./rc4-safari-security-harness.js" integrity="sha256-5VY1DeAv7yMBAVoI83/0GDAlPn4+t631/skC9ESiXL8=" crossorigin="anonymous"></script>
+</head>
+<body>
+<main id="probePanel" hidden>
+<h1>Inert lifecycle probe</h1>
+<p>This document never loads the engine. Return using browser Back or the button below. A discarded prior document loses its in-memory evidence; this is not proof of a safe reset.</p>
+<button id="back" type="button">Return to previous document</button>
+</main>
+<main id="mainPanel">
+<h1>Worknely RC.4 — Safari security fixture</h1>
+<p><strong>ISOLATED ONLY · SYNTHETIC DATA · NOT PRODUCTION · SAFARI OPEN</strong></p>
+<p>No actual account, credentials, Supabase connection or production release. Do not load on the live application origin. No hosting or deployment is included. Real native observations require a separately approved top-level secure isolated origin and physical-device review.</p>
+<section><h2>1. Configure once per document</h2>
+<label><input id="isolated" type="checkbox"> I confirm this is a dedicated approved test origin, not the active application.</label>
+<label><input id="physical" type="checkbox"> Operator confirms a physical device (self-attestation, not certification).</label>
+<label for="mode">Execution mode</label>
+<select id="mode"><option value="simulated">Simulated original promise (manual resolve/reject)</option><option value="simulated-fallback">Simulated unsupported share (real browser download may occur)</option><option value="native">Actual browser Native Share if supported</option></select>
+<label for="order">Page lifecycle handler order</label>
+<select id="order"><option value="ui-first">Fixture first</option><option value="engine-first">Engine first</option></select>
+<button type="button" id="start">Load pinned engine</button>
+<p>Mode cannot be changed after loading. Never treat a reload, another document or a timeout as proof of native settlement.</p></section>
+<section><h2>2. Select observation scenario</h2>
+<label for="scenario">Scenario ID</label>
+<select id="scenario"><option value="SF01">SF01</option><option value="SF02">SF02</option><option value="SF03">SF03</option><option value="SF04">SF04</option><option value="SF05">SF05</option><option value="SF06">SF06</option><option value="SF07">SF07</option><option value="SF08">SF08</option><option value="SF09">SF09</option><option value="SF10">SF10</option><option value="SF11">SF11</option><option value="SF12">SF12</option></select>
+<p id="scenarioText"></p>
+<label for="language">Engine language (fixture instructions remain English)</label>
+<select id="language"><option>en</option><option>ro</option><option>it</option><option>de</option><option>fr</option><option>es</option></select>
+<p id="languageStatus" role="status"></p>
+</section>
+<section><h2>3. Explicit synthetic export</h2>
+<label><input id="consent" type="checkbox"> I explicitly request the synthetic JSON export for the current fixture owner.</label>
+<div class="controls"><button type="button" id="prepare" disabled>Prepare</button><button type="button" id="download" disabled>Tap to hand off</button><button type="button" id="cancel" disabled>Cancel logical request</button></div>
+<p>Native mode can open the OS share sheet. Do not send even the synthetic file to unintended recipients. Cancellation cannot recall a handed-off file. Observe the original promise, not merely sheet dismissal.</p>
+<div class="controls"><button type="button" id="resolve" disabled>Resolve simulated original</button><button type="button" id="reject" disabled>Reject simulated original</button><button type="button" id="challenge" disabled>Probe blocked admission (no handoff)</button></div>
+<p>For expiry, allow 119 seconds after readiness; actual browser timers may pause in background. Try repeated taps, logical cancellation and admission probe before the original settles. The simulated controls never settle a real native promise.</p>
+<p id="status" role="status" aria-live="polite">Not started</p><pre id="state" aria-label="Observed engine state"></pre></section>
+<section><h2>4. Synthetic session and lifecycle</h2>
+<div class="controls"><button type="button" id="refresh" disabled>Refresh same owner</button><button type="button" id="switchOwner" disabled>Switch owner</button><button type="button" id="logout" disabled>Logout</button><button type="button" id="login" disabled>Login synthetic owner</button><button type="button" id="replaceClient" disabled>Replace synthetic client</button><button type="button" id="recovery" disabled>Enter recovery</button></div>
+<div class="controls"><button type="button" id="conflict" disabled>Inject same-document version conflict (terminal)</button><button type="button" id="probe" disabled>Navigate to inert BFCache probe</button></div>
+<p>Use actual background/foreground or Back navigation for lifecycle observations. The probe does not load an engine. If the original document is discarded, its memory-only evidence is lost. No cross-document safe reset is asserted. The conflict test is intentionally terminal; preserve evidence first.</p></section>
+<section><h2>5. Evidence — no automatic PASS</h2>
+<p>Observation count: <span id="observations">0</span>. The sanitized timeline records fixed event labels, relative time, bounded numeric counters, state and allowlisted result codes. It does not record file contents, owner IDs, session markers, raw errors, URLs or full user-agent strings. No persistent storage or automatic transfer.</p>
+<div class="controls"><button type="button" id="evidence" disabled>Show sanitized JSON</button><button type="button" id="saveEvidence" disabled>Download evidence JSON</button></div>
+<label for="evidenceText">Evidence (select/copy manually if download is blocked)</label><textarea id="evidenceText" readonly hidden spellcheck="false"></textarea>
+<p>Scenario observations are NOT_CERTIFIED. SF08 cache freshness, SF09 cross-document containment, SF10 actual storage/OS audit, SF11 full localized Privacy Center/accessibility and SF12 fault injection need additional independent review. A real Safari run is not an approval to migrate or release.</p>
+</section>
+</main>
+</body>
+</html>
