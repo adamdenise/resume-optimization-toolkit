@@ -1,0 +1,115 @@
+# Worknely Stage 04.2 V1.0.0 — offline synthetic validation only
+name: Worknely Deletion State Machine Security
+on:
+  push:
+    branches: [security/account-deletion-completion]
+    paths:
+      - '.github/workflows/worknely-deletion-state-machine-security.yml'
+      - 'security/account-deletion/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/security/account-deletion-completion'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASELINE: 554efc8b3975ff65c7111839a3c756617665a750
+      EVIDENCE: ${{ runner.temp }}/deletion-evidence
+      DENO_NO_UPDATE_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify immutable baseline and exact addition
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          python3 - <<'PY'
+          import subprocess, os, re, json
+          def tree(ref):
+              entries=subprocess.check_output(['git','ls-tree','-r','-z',ref]).split(b'\0')
+              return {p:meta for meta,p in (x.split(b'\t',1) for x in entries if x)}
+          a=tree(os.environ['BASELINE']); b=tree('HEAD')
+          assert len(a)==347 and len(b)==348
+          assert all(b.get(k)==v for k,v in a.items())
+          assert set(b)-set(a)=={b'.github/workflows/worknely-deletion-state-machine-security.yml'}
+          pins={
+              'COMPLETION-PLAN.md':'a2855098d43a0ea45621924b693524f7b4848b6a',
+              'DATA-INVENTORY-CONTRACT.md':'48ca9db58d4ec733f59f48a3010ae3404113b542',
+              'DELETION-SECURITY-CONTRACT.md':'b5e1ad118117298ae8a318ced521e914d11d758e',
+              'deletion-state-machine.ts':'241d3ebc91cbcb00a1a8d1c7b80c628adc47cb00',
+              'deletion-state-machine_test.ts':'0d0464828c0f33c393334621add27af1d76a2fe8'}
+          for name,sha in pins.items():
+              path='security/account-deletion/'+name
+              assert subprocess.check_output(['git','hash-object',path],text=True).strip()==sha
+          assert subprocess.check_output(['git','hash-object','supabase/functions/worknely-delete-account/index.ts'],text=True).strip()=='fdbab580a755f868e7f504d27546ed53123530ad'
+          source=open('security/account-deletion/deletion-state-machine_test.ts').read()
+          names=re.findall(r'Deno\.test\("([^"]+)"',source)
+          assert len(names)==40 and [n.split()[0] for n in names]==[f'DSMT-{i:02}' for i in range(1,41)]
+          with open(os.environ['EVIDENCE']+'/inventory.json','w') as f: json.dump({'tests':names,'pins':pins,'baseline':os.environ['BASELINE'],'commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()},f)
+          print('PASS: 347 original blobs preserved; exact 40-test inventory')
+          PY
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+      - name: Compile offline
+        run: |
+          set -euo pipefail
+          deno --version
+          test "$(deno --version | head -1 | cut -d' ' -f2)" = "2.9.8"
+          deno check --no-config --cached-only security/account-deletion/deletion-state-machine.ts security/account-deletion/deletion-state-machine_test.ts
+      - name: Execute offline tests
+        run: |
+          set -euo pipefail
+          deno test --no-config --cached-only --no-prompt --junit-path="$RUNNER_TEMP/deletion-raw.xml" security/account-deletion/deletion-state-machine_test.ts
+      - name: Validate JUnit and generate allowlisted evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,json,xml.etree.ElementTree as E
+          d=os.environ['EVIDENCE']
+          expected=json.load(open(d+'/inventory.json'))['tests']
+          root=E.parse(os.environ['RUNNER_TEMP']+'/deletion-raw.xml').getroot()
+          cases=list(root.iter('testcase'))
+          names=[c.get('name') for c in cases]
+          assert len(cases)==40 and sorted(names)==sorted(expected)
+          counts={k:0 for k in ('passed','failed','errors','skipped')}
+          suite=E.Element('testsuite',name='DSMT',tests='40')
+          for c in cases:
+              out=E.SubElement(suite,'testcase',name=c.get('name'))
+              kinds=[k for k in ('failure','error','skipped') if c.find(k) is not None]
+              assert len(kinds)<=1
+              if kinds:
+                  k=kinds[0]; counts[{'failure':'failed','error':'errors','skipped':'skipped'}[k]]+=1
+                  E.SubElement(out,k)
+              else: counts['passed']+=1
+          for k,v in [('failures',counts['failed']),('errors',counts['errors']),('skipped',counts['skipped'])]: suite.set(k,str(v))
+          E.ElementTree(suite).write(d+'/junit.xml',encoding='utf-8',xml_declaration=True)
+          with open(d+'/report.json','w') as f: json.dump({**counts,'executed':40-counts['skipped'],'mcpHistoricalBaseline':680,'productionAuthorizationGranted':False,'deploymentAuthorized':False},f)
+          print(counts)
+          assert counts=={'passed':40,'failed':0,'errors':0,'skipped':0}
+          PY
+      - name: Verify working tree unchanged
+        if: always()
+        run: |
+          git diff --exit-code
+          git diff --cached --exit-code
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Upload allowlisted evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: worknely-deletion-state-machine-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/deletion-evidence/inventory.json
+            ${{ runner.temp }}/deletion-evidence/junit.xml
+            ${{ runner.temp }}/deletion-evidence/report.json
+          if-no-files-found: error
+          retention-days: 30
