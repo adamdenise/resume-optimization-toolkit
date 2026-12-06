@@ -1,4 +1,4 @@
-# Worknely Stage 04.2 V1.0.0 — offline synthetic validation only
+# Worknely Stage 04.2.1 V1.0.1 — offline synthetic validation only
 name: Worknely Deletion State Machine Security
 on:
   push:
@@ -19,17 +19,18 @@ jobs:
         shell: bash
     env:
       BASELINE: 554efc8b3975ff65c7111839a3c756617665a750
-      EVIDENCE: ${{ runner.temp }}/deletion-evidence
       DENO_NO_UPDATE_CHECK: '1'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Verify immutable baseline and exact addition
         run: |
           set -euo pipefail
+          export EVIDENCE="$RUNNER_TEMP/deletion-evidence"
           mkdir -p "$EVIDENCE"
+          printf 'EVIDENCE=%s\n' "$EVIDENCE" >> "$GITHUB_ENV"
           python3 - <<'PY'
           import subprocess, os, re, json
           def tree(ref):
