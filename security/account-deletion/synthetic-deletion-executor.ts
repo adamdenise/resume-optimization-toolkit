@@ -1,10 +1,12 @@
 /**
- * WORKNELY Stage 05 — Synthetic Deletion Executor V1.0.0.
+ * WORKNELY Stage 05.2.1 — Synthetic Deletion Executor remediation V1.0.1.
  * Offline fixtures ONLY. Not an HTTP handler, provider adapter or authority.
  * Baseline d67915af1b995331dfaaf161b826388829282eaf.
  */
 import { createSyntheticDeletionStateMachine, LIMITS } from "./deletion-state-machine.ts";
+// Preserve public contract version asserted by immutable SDET-01.
 export const VERSION = "1.0.0";
+export const REMEDIATION_VERSION = "1.0.1";
 export const SCENARIOS = Object.freeze(["NORMAL","PARTIAL_DATA","LOST_DATA_RESPONSE",
   "LOST_IDENTITY_RESPONSE","VERIFY_READ_FAILURE","VERIFY_ALWAYS_FAIL",
   "UNKNOWN_OWNERSHIP","UNKNOWN_DEPENDENCY","UNKNOWN_RETENTION"] as const);
@@ -179,8 +181,23 @@ export function createSyntheticDeletionExecutor(scenario:unknown="NORMAL") {
       }
       return report("INVALID_TRANSITION");
     } catch {
-      // Preserve barrier and partial effects. No rollback or automatic destructive retry.
+      // Terminal outcomes are immutable even if untrusted input inspection throws.
+      const current=machine.status().snapshot;
+      if(["COMPLETED","CANCELLED","EXPIRED"].includes(current.state)) {
+        return report("SIMULATION_FAILED");
+      }
+      // Halt first; preserve all fixture effects and the access barrier.
       halted=true;
+      if(current.syntheticBarrier && current.state!=="MANUAL_REVIEW") {
+        barrier=true;
+        // Internal-only event, derived from private state, never from failed input.
+        // Select an unused key from the bounded private ledger. No external
+        // command is recorded for this internal transition.
+        let key=Number.MAX_SAFE_INTEGER;
+        while(ledger.has(key)) key--;
+        machine.apply({event:"AMBIGUOUS_FAILURE",key,at:current.at,revision:current.revision});
+        // If the machine refuses escalation, halted remains true: no retry.
+      }
       return report("SIMULATION_FAILED");
     } finally {busy=false;}
   }
