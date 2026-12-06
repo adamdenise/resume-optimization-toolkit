@@ -1,4 +1,4 @@
-# Worknely Stage 05.2.2 V1.1.1 — offline synthetic validation only
+# Worknely Stage 06.4 V1.2.0 — offline synthetic validation only
 name: Worknely Deletion State Machine Security
 on:
   push:
@@ -18,7 +18,7 @@ jobs:
       run:
         shell: bash
     env:
-      BASELINE: 2347262717bacc9eed1066d8862e44d628a38b6d
+      BASELINE: 34fee475315b5ce0e14cc6c102864e20b26bff7c
       DENO_NO_UPDATE_CHECK: '1'
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +37,7 @@ jobs:
               entries=subprocess.check_output(['git','ls-tree','-r','-z',ref]).split(b'\0')
               return {p:meta for meta,p in (x.split(b'\t',1) for x in entries if x)}
           a=tree(os.environ['BASELINE']); b=tree('HEAD')
-          assert len(a)==350 and len(b)==350 and set(a)==set(b)
+          assert len(a)==353 and len(b)==353 and set(a)==set(b)
           assert {k for k in a if a[k]!=b[k]}=={b'.github/workflows/worknely-deletion-state-machine-security.yml'}
           pins={
               'COMPLETION-PLAN.md':'a2855098d43a0ea45621924b693524f7b4848b6a',
@@ -46,7 +46,10 @@ jobs:
               'deletion-state-machine.ts':'241d3ebc91cbcb00a1a8d1c7b80c628adc47cb00',
               'deletion-state-machine_test.ts':'0d0464828c0f33c393334621add27af1d76a2fe8',
               'synthetic-deletion-executor.ts':'fd63337f8cfb473625efbe4d4fe585bc02100660',
-              'synthetic-deletion-executor_test.ts':'6cf0355f203c4b11c0c8fb4a698378cf3bda2fc3'}
+              'synthetic-deletion-executor_test.ts':'6cf0355f203c4b11c0c8fb4a698378cf3bda2fc3',
+              'DATA-EXPORT-REMEDIATION-CONTRACT.md':'cc20ed527ca04ace2f8d78560e6996111ce72ce6',
+              'synthetic-data-export-engine.ts':'65e547aa7b5dd76421802c47746ab8c05bbbb25a',
+              'synthetic-data-export-engine_test.ts':'956510cab5a721107e260f9d40f303fa286badae'}
           for name,sha in pins.items():
               path='security/account-deletion/'+name
               assert subprocess.check_output(['git','hash-object',path],text=True).strip()==sha
@@ -57,8 +60,13 @@ jobs:
           extra=re.findall(r'Deno\.test\("([^"]+)"',open('security/account-deletion/synthetic-deletion-executor_test.ts').read())
           assert len(extra)==60 and [n.split()[0] for n in extra]==[f'SDET-{i:02}' for i in range(1,61)]
           names+=extra
-          with open(os.environ['EVIDENCE']+'/inventory.json','w') as f: json.dump({'tests':names,'pins':pins,'baseline':os.environ['BASELINE'],'commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()},f)
-          print('PASS: 349 original blobs preserved; exact 100-test inventory')
+          deferred=[1,2,18,51,52,53,54]
+          dert=re.findall(r'Deno\.test\("([^"]+)"',open('security/account-deletion/synthetic-data-export-engine_test.ts').read())
+          assert len(dert)==49 and [n.split()[0] for n in dert]==[f'DERT-{i:02}' for i in range(1,57) if i not in deferred]
+          names+=dert
+          assert len(set(names))==149
+          with open(os.environ['EVIDENCE']+'/inventory.json','w') as f: json.dump({'tests':names,'deferredDert':[f'DERT-{i:02}' for i in deferred],'pins':pins,'baseline':os.environ['BASELINE'],'commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()},f)
+          print('PASS: 352 original blobs preserved; exact 149-test inventory')
           PY
       - uses: denoland/setup-deno@v2
         with:
@@ -68,11 +76,11 @@ jobs:
           set -euo pipefail
           deno --version
           test "$(deno --version | head -1 | cut -d' ' -f2)" = "2.9.8"
-          deno check --no-config --cached-only security/account-deletion/deletion-state-machine.ts security/account-deletion/deletion-state-machine_test.ts security/account-deletion/synthetic-deletion-executor.ts security/account-deletion/synthetic-deletion-executor_test.ts
+          deno check --no-config --cached-only security/account-deletion/deletion-state-machine.ts security/account-deletion/deletion-state-machine_test.ts security/account-deletion/synthetic-deletion-executor.ts security/account-deletion/synthetic-deletion-executor_test.ts security/account-deletion/synthetic-data-export-engine.ts security/account-deletion/synthetic-data-export-engine_test.ts
       - name: Execute offline tests
         run: |
           set -euo pipefail
-          deno test --no-config --cached-only --no-prompt --junit-path="$RUNNER_TEMP/deletion-raw.xml" security/account-deletion/deletion-state-machine_test.ts security/account-deletion/synthetic-deletion-executor_test.ts
+          deno test --no-config --cached-only --no-prompt --junit-path="$RUNNER_TEMP/deletion-raw.xml" security/account-deletion/deletion-state-machine_test.ts security/account-deletion/synthetic-deletion-executor_test.ts security/account-deletion/synthetic-data-export-engine_test.ts
       - name: Validate JUnit and generate allowlisted evidence
         if: always()
         run: |
@@ -83,7 +91,7 @@ jobs:
           os.makedirs(d,exist_ok=True)
           # Default evidence is explicitly incomplete, never a fabricated test result.
           with open(d+'/report.json','w') as f:
-              json.dump({'status':'INCOMPLETE','counts':None,'expectedTests':100,
+              json.dump({'status':'INCOMPLETE','counts':None,'expectedTests':149,
                          'commit':os.environ['GITHUB_SHA'],'baseline':os.environ['BASELINE'],
                          'mcpHistoricalBaseline':680,'productionAuthorizationGranted':False,
                          'deploymentAuthorized':False},f)
@@ -91,9 +99,9 @@ jobs:
           root=E.parse(os.environ['RUNNER_TEMP']+'/deletion-raw.xml').getroot()
           cases=list(root.iter('testcase'))
           names=[c.get('name') for c in cases]
-          assert len(cases)==100 and sorted(names)==sorted(expected)
+          assert len(cases)==149 and sorted(names)==sorted(expected)
           counts={k:0 for k in ('passed','failed','errors','skipped')}
-          suite=E.Element('testsuite',name='DSMT-SDET',tests='100')
+          suite=E.Element('testsuite',name='DSMT-SDET-DERT',tests='149')
           for c in cases:
               out=E.SubElement(suite,'testcase',name=c.get('name'))
               kinds=[k for k in ('failure','error','skipped') if c.find(k) is not None]
@@ -104,12 +112,12 @@ jobs:
               else: counts['passed']+=1
           for k,v in [('failures',counts['failed']),('errors',counts['errors']),('skipped',counts['skipped'])]: suite.set(k,str(v))
           E.ElementTree(suite).write(d+'/junit.xml',encoding='utf-8',xml_declaration=True)
-          with open(d+'/report.json','w') as f: json.dump({**counts,'executed':100-counts['skipped'],'mcpHistoricalBaseline':680,'productionAuthorizationGranted':False,'deploymentAuthorized':False},f)
+          with open(d+'/report.json','w') as f: json.dump({**counts,'executed':149-counts['skipped'],'mcpHistoricalBaseline':680,'productionAuthorizationGranted':False,'deploymentAuthorized':False},f)
           print(counts)
           for c in cases:
-              if c.get('name','').startswith(('SDET-59 ','SDET-60 ')):
+              if c.get('name','').startswith(('SDET-59 ','SDET-60 ','DERT-28 ','DERT-29 ','DERT-30 ','DERT-31 ','DERT-33 ')):
                   print(c.get('name').split()[0], 'PASS' if all(c.find(k) is None for k in ('failure','error','skipped')) else 'FAIL')
-          assert counts=={'passed':100,'failed':0,'errors':0,'skipped':0}
+          assert counts=={'passed':149,'failed':0,'errors':0,'skipped':0}
           PY
       - name: Verify working tree unchanged
         if: always()
