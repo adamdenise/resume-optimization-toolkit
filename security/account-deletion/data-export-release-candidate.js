@@ -1,5 +1,5 @@
 /*
- * WORKNELY V7.21.3.6-rc.2
+ * WORKNELY V7.21.3.6-rc.3
  * PERSONAL DATA EXPORT ENGINE
  * Authenticated Data Portability
  * Owner-Scoped Database Access
@@ -13,8 +13,8 @@
 
   "use strict";
 
-  const VERSION = "7.21.3.6-rc.2";
-  // Isolated candidate: not loaded by index. P5-P6 and independent harness pending.
+  const VERSION = "7.21.3.6-rc.3";
+  // Isolated candidate: not loaded by index. P6 and independent harness pending.
   // Session marker is memory-only; refresh conservatively invalidates. Not server session proof.
   const REQUEST_MS=15000, PREPARATION_MS=120000, EXPIRY_MS=120000;
   const clock=()=>performance.now();
@@ -208,6 +208,8 @@
   let suspended = false;
 
   const objectUrls = new Set();
+  const urlTimers = new Map();
+  let handoffBusy = false;
 
   function getLanguage() {
 
@@ -271,16 +273,15 @@
 
   }
 
+  function revokeUrl(url) {
+    const timer=urlTimers.get(url);
+    if(timer!==undefined)clearTimeout(timer);
+    urlTimers.delete(url);
+    objectUrls.delete(url);
+    try { URL.revokeObjectURL(url); } catch { /* browser cleanup best effort */ }
+  }
   function releaseUrls() {
-
-    for (const url of objectUrls) {
-
-      URL.revokeObjectURL(url);
-
-    }
-
-    objectUrls.clear();
-
+    for(const url of objectUrls)revokeUrl(url);
   }
 
   function invalidate() {
@@ -672,7 +673,7 @@
 
     }
 
-    if (busy) {
+    if (busy || handoffBusy) {
 
       return {
         ok: false,
@@ -726,133 +727,80 @@
        * receives a guarded download action.
        */
 
-      let preparedBlob = file.blob;
-      file.blob = null;
-      let downloading = false;
+      // P5: final verification already completed; synchronous gesture handoff only.
+      // No claim of immediate remote revocation, OS cancellation or saved file.
+      let preparedBlob=file.blob;
+      file.blob=null;
+      let consumed=false, discarded=false, downloading=false;
+      let expiryTimer=null;
       if(clock()>=op.deadline || op.cancelled)fail("EXPORT_FAILED");
-      const expiresAt = clock() + EXPIRY_MS;
-      const expiryTimer = setTimeout(discard, EXPIRY_MS);
-
-      function discard() {
-        preparedBlob = null;
-        clearTimeout(expiryTimer);
+      const expiresAt=clock()+EXPIRY_MS;
+      const wallExpiresAt=Date.now()+EXPIRY_MS;
+      function expired(){return clock()>=expiresAt || Date.now()>=wallExpiresAt;}
+      function discard(){
+        if(discarded)return;
+        discarded=true;
+        preparedBlob=null;
+        if(expiryTimer!==null)clearTimeout(expiryTimer);
+        expiryTimer=null;
         preparedDiscards.delete(discard);
+        // A successfully clicked anchor retains its URL only for bounded browser handoff.
+        // Global invalidation revokes it immediately; failed handoff revokes in finally.
       }
-
+      expiryTimer=setTimeout(discard,EXPIRY_MS);
       preparedDiscards.add(discard);
-
-      async function download() {
-        if (downloading) {
-          return {
-            ok: false,
-            code: "EXPORT_BUSY",
-            message: t("EXPORT_BUSY")
-          };
+      function guard(){
+        assertContext(context);
+        if(discarded || expired())fail("DOWNLOAD_FAILED");
+      }
+      async function download(){
+        if(downloading || handoffBusy)return {ok:false,code:"EXPORT_BUSY",message:t("EXPORT_BUSY")};
+        if(consumed || discarded || !preparedBlob || expired()){
+          discard();
+          return {ok:false,code:"DOWNLOAD_FAILED",message:t("DOWNLOAD_FAILED")};
         }
-
-        downloading = true;
-
-        try {
-          assertContext(context);
-
-          if (!preparedBlob || clock() >= expiresAt) {
-            fail("DOWNLOAD_FAILED");
-          }
-
-          /*
-           * Identity was verified immediately before
-           * preparing this short-lived export.
-           * No asynchronous operation before invoking
-           * the browser's native share/download action.
-           */
-
-          if (
-            typeof File === "function" &&
-            typeof navigator.share === "function" &&
-            typeof navigator.canShare === "function"
-          ) {
-            const shareFile = new File(
-              [preparedBlob],
-              file.filename,
-              { type: "application/json" }
-            );
-
-            let supported = false;
-
-            try {
-              supported = navigator.canShare({
-                files: [shareFile]
-              });
-            } catch {
-              supported = false;
-            }
-
-            if (supported) {
-              assertContext(context);
-
-              await navigator.share({
-                files: [shareFile]
-              });
-
-              assertContext(context);
-              discard();
-
-              return {
-                ok: true,
-                initiated: true,
-                method: "native-share"
-              };
+        downloading=true;handoffBusy=true;
+        let url=null,link=null,initiated=false;
+        try{
+          guard();
+          // Consume before invoking any browser APIs, including canShare.
+          consumed=true;
+          const blob=preparedBlob;
+          preparedBlob=null;
+          if(typeof File==="function" && typeof navigator.share==="function" && typeof navigator.canShare==="function"){
+            const shareFile=new File([blob],file.filename,{type:"application/json"});
+            let supported=false;
+            try{supported=navigator.canShare({files:[shareFile]});}catch{}
+            guard();
+            if(supported){
+              // No await before share: preserve transient user activation.
+              await navigator.share({files:[shareFile]});
+              guard();
+              return {ok:true,initiated:true,method:"native-share"};
             }
           }
-
-          assertContext(context);
-
-          const url = URL.createObjectURL(
-            preparedBlob
-          );
-
+          guard();
+          url=URL.createObjectURL(blob);
           objectUrls.add(url);
-
-          const link = document.createElement("a");
-
-          link.href = url;
-          link.download = file.filename;
-          link.rel = "noopener";
-          link.style.display = "none";
-
-          try {
-            document.body.appendChild(link);
-            link.click();
-          } finally {
-            link.remove();
-
-            setTimeout(() => {
-              URL.revokeObjectURL(url);
-              objectUrls.delete(url);
-            }, 60000);
-          }
-
+          guard();
+          link=document.createElement("a");
+          link.href=url;link.download=file.filename;link.rel="noopener";link.style.display="none";
+          document.body.appendChild(link);
+          guard();
+          link.click();
+          initiated=true;
+          guard();
+          urlTimers.set(url,setTimeout(()=>revokeUrl(url),60000));
+          return {ok:true,initiated:true,method:"browser-download"};
+        }catch{
+          // Native share rejection (including AbortError) consumes capability.
+          // Never fall back to download after a rejected share or expose raw errors.
+          return {ok:false,code:"DOWNLOAD_FAILED",message:t("DOWNLOAD_FAILED")};
+        }finally{
+          try{if(link)link.remove();}catch{}
+          if(url && (!initiated || !urlTimers.has(url)))revokeUrl(url);
           discard();
-
-          return {
-            ok: true,
-            initiated: true,
-            method: "browser-download"
-          };
-
-        } catch (error) {
-          discard();
-
-          const code = safeError(error);
-
-          return {
-            ok: false,
-            code,
-            message: t(code)
-          };
-
-        } finally {
-          downloading = false;
+          downloading=false;handoffBusy=false;
         }
       }
 
@@ -942,7 +890,7 @@
    * No database reads or writes.
    */
 
-  function selfTest(expectedRelease = "7.21.3.6-rc.2") {
+  function selfTest(expectedRelease = "7.21.3.6-rc.3") {
 
     const results = [];
 
@@ -1169,7 +1117,7 @@
 })();
 
 /*
- * END WORKNELY V7.21.3.6-rc.2
+ * END WORKNELY V7.21.3.6-rc.3
  * PERSONAL DATA EXPORT ENGINE
  * WORKNELY — PEOPLE TECHNOLOGY
  */
