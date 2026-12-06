@@ -1,0 +1,176 @@
+# WORKNELY MCP Provider Verification Unified Security Workflow V1.0.0
+name: Worknely MCP Provider Verification Security
+on:
+  push:
+    branches: [security/mcp-provider-live-verification]
+    paths: ['security/**', '.github/workflows/worknely-mcp-provider-verification.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: worknely-provider-verification-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  BASELINE_COMMIT: 44e5234b71d7288bdbfe2d34f5d13a42f67bfd85
+  REPORT_DIR: worknely-provider-verification-reports
+jobs:
+  verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate execution context
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = adamdenise/resume-optimization-toolkit
+          test "$GITHUB_REF" = refs/heads/security/mcp-provider-live-verification
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$BASELINE_COMMIT" HEAD
+          test -z "$(git status --porcelain)"
+      - name: Verify baseline SHA and exact test inventory
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, json, subprocess, re, collections, xml.etree.ElementTree as ET
+          from pathlib import Path
+          def require(ok, message):
+              if not ok: raise SystemExit(message)
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          def tree(ref):
+              result = {}
+              for entry in git("ls-tree","-r","-z",ref).split(b"\0"):
+                  if not entry: continue
+                  meta,path = entry.split(b"\t",1)
+                  result[path.decode()] = meta.decode().split()
+              return result
+          report = Path(os.environ["REPORT_DIR"])
+          report.mkdir(exist_ok=True)
+          pins = {"security/mcp-auth-foundation/auth-config.ts":"511d9fe45507395de2139c3e89334c6c3b2a488d","security/mcp-auth-foundation/auth-config_test.ts":"0e0a72ecc0b00ccdbcaf5f6e62550b7b2548109a","security/mcp-auth-metadata/auth-metadata.ts":"e3b87d1dceeed886cc1b8963c8fce87f045eaa63","security/mcp-auth-metadata/auth-metadata_test.ts":"f258701c229d8dae20f60223130cb73f04b02858","security/mcp-auth-jwt/jwt-validator.ts":"44ec433f7f15981e2e2f5016b7299f00172a7cd0","security/mcp-auth-jwt/jwks-provider.ts":"ce036b0909ae9365c4b0ddcbdf56ea4ba279bf56","security/mcp-auth-jwt/jwt-validator_test.ts":"de0ffdba1e327f0d0f6127bafe7a3e0498852c32","security/mcp-auth-jwt/jwks-provider_test.ts":"55afb49c9b29fde0980906cfbd3b0ae897ddea3e","security/mcp-auth-authorization/tool-authorization.ts":"ba2d5466e0e1a05b82e7a6c80c7cc4edb7707a24","security/mcp-auth-authorization/authorization-response.ts":"25b5f390bbb71f97e84b867da467436c03918189","security/mcp-auth-authorization/tool-authorization_test.ts":"369658a1f3546d346219267a74e51d3fdd22d5c7","security/mcp-auth-authorization/privilege-escalation_test.ts":"f46e7c538e15ca3ecd61d26e418553519a83c339","security/mcp-provider-profile/provider-token-profile.ts":"224b228d5c0b8bb8fec6d43e9d5054fd24b47cd7","security/mcp-provider-profile/provider-token-profile_test.ts":"bdd0b14bce2d22ff3d433e3582662b552495616a","security/mcp-provider-profile/provider-compatibility.ts":"c846b6d0c51427454994406a34a8af11740c24be","security/mcp-provider-profile/provider-compatibility_test.ts":"02ad4d5d5808728751cffe11a7846c5c1bb99fa8","security/mcp-provider-verification/provider-verification-contract.ts":"f02b03ad12d546d2553b2574c728537f3c7c9e9d","security/mcp-provider-verification/provider-verification-contract_test.ts":"61e0923c5d9b10486b9a43fb52c3335988cc467a","security/mcp-provider-verification/provider-verification-engine.ts":"49ea8da7c09492753f1a532b2e86a63c87c51b43","security/mcp-provider-verification/provider-verification-engine_test.ts":"1dcc0bcd6f67d90155ec22375c527287afabba45","security/mcp-provider-verification/LIVE-VERIFICATION-PLAN.md":"e233b7dbf0dc5a02a277a83db168f1d506b1df33"}
+          tests = ["security/mcp-auth-foundation/auth-config_test.ts","security/mcp-auth-metadata/auth-metadata_test.ts","security/mcp-auth-jwt/jwt-validator_test.ts","security/mcp-auth-jwt/jwks-provider_test.ts","security/mcp-auth-authorization/tool-authorization_test.ts","security/mcp-auth-authorization/privilege-escalation_test.ts","security/mcp-provider-profile/provider-token-profile_test.ts","security/mcp-provider-profile/provider-compatibility_test.ts","security/mcp-provider-verification/provider-verification-contract_test.ts","security/mcp-provider-verification/provider-verification-engine_test.ts"]
+          baseline = tree(os.environ["BASELINE_COMMIT"])
+          current = tree("HEAD")
+          require(len(baseline)==371 and len(current)==377,"Repository count mismatch")
+          require(all(current.get(p)==v for p,v in baseline.items()),"Baseline integrity failure")
+          require(set(current)-set(baseline)==set(["security/mcp-provider-verification/provider-verification-contract.ts","security/mcp-provider-verification/provider-verification-contract_test.ts","security/mcp-provider-verification/provider-verification-engine.ts","security/mcp-provider-verification/provider-verification-engine_test.ts","security/mcp-provider-verification/LIVE-VERIFICATION-PLAN.md",".github/workflows/worknely-mcp-provider-verification.yml"]),"Unexpected additions")
+          require(all(current[p][:2]==["100644","blob"] for p in set(current)-set(baseline)),"Invalid addition mode")
+          for p,sha in pins.items():
+              require(current[p][2]==sha and git("hash-object","--no-filters",p).decode().strip()==sha,"SHA mismatch: "+p)
+          require(set(tests)=={p.as_posix() for p in Path("security").glob("mcp-*/**/*_test.ts")},"Test file inventory mismatch")
+          inventory={}
+          for p in tests:
+              source=Path(p).read_text()
+              names=[m.group(2) for m in re.finditer(r'Deno\s*\.\s*test\s*\(\s*(["\'])(.*?)\1',source)]
+              require(len(names)==len(set(names))==len(re.findall(r'\bDeno\s*\.\s*test\s*\(',source))==40,"Test inventory mismatch: "+p)
+              prefix={"provider-token-profile_test.ts":"PTP","provider-compatibility_test.ts":"PCP","provider-verification-contract_test.ts":"PVEC","provider-verification-engine_test.ts":"PVEE"}.get(Path(p).name)
+              if prefix: require([re.split(r"[:\s]",n,1)[0] for n in names]==[f"{prefix}-{i:02d}" for i in range(1,41)],"Test IDs mismatch: "+p)
+              inventory[p]=names
+          require(sum(map(len,inventory.values()))==400,"Total inventory mismatch")
+          (report/"inventory.json").write_text(json.dumps({"baseline_files":371,"repository_files":377,"pins":pins,"tests":inventory},indent=2))
+          print("PASS: 371 baseline files, 6 additions, 20 source SHA pins plus plan, 400 declared tests")
+          PY
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+      - name: Verify runtime and compile TypeScript
+        run: |
+          set -euo pipefail
+          deno --version | tee "$REPORT_DIR/deno-version.txt"
+          test "$(deno --version | head -n 1 | awk '{print $2}')" = 2.9.8
+          deno check --no-config --no-lock --cached-only security/mcp-auth-foundation/auth-config.ts security/mcp-auth-foundation/auth-config_test.ts security/mcp-auth-metadata/auth-metadata.ts security/mcp-auth-metadata/auth-metadata_test.ts security/mcp-auth-jwt/jwt-validator.ts security/mcp-auth-jwt/jwks-provider.ts security/mcp-auth-jwt/jwt-validator_test.ts security/mcp-auth-jwt/jwks-provider_test.ts security/mcp-auth-authorization/tool-authorization.ts security/mcp-auth-authorization/authorization-response.ts security/mcp-auth-authorization/tool-authorization_test.ts security/mcp-auth-authorization/privilege-escalation_test.ts security/mcp-provider-profile/provider-token-profile.ts security/mcp-provider-profile/provider-token-profile_test.ts security/mcp-provider-profile/provider-compatibility.ts security/mcp-provider-profile/provider-compatibility_test.ts security/mcp-provider-verification/provider-verification-contract.ts security/mcp-provider-verification/provider-verification-contract_test.ts security/mcp-provider-verification/provider-verification-engine.ts security/mcp-provider-verification/provider-verification-engine_test.ts
+      - name: Test auth-config_test.ts
+        run: |
+          set -euo pipefail
+          deno test --no-config --no-lock --cached-only --no-prompt --junit-path="$REPORT_DIR/auth-config_test-junit.xml" security/mcp-auth-foundation/auth-config_test.ts 2>&1 | tee "$REPORT_DIR/auth-config_test.log"
+      - name: Test auth-metadata_test.ts
+        run: |
+          set -euo pipefail
+          deno test --no-config --no-lock --cached-only --no-prompt --junit-path="$REPORT_DIR/auth-metadata_test-junit.xml" security/mcp-auth-metadata/auth-metadata_test.ts 2>&1 | tee "$REPORT_DIR/auth-metadata_test.log"
+      - name: Test jwt-validator_test.ts
+        run: |
+          set -euo pipefail
+          deno test --no-config --no-lock --cached-only --no-prompt --junit-path="$REPORT_DIR/jwt-validator_test-junit.xml" security/mcp-auth-jwt/jwt-validator_test.ts 2>&1 | tee "$REPORT_DIR/jwt-validator_test.log"
+      - name: Test jwks-provider_test.ts
+        run: |
+          set -euo pipefail
+          deno test --no-config --no-lock --cached-only --no-prompt --junit-path="$REPORT_DIR/jwks-provider_test-junit.xml" security/mcp-auth-jwt/jwks-provider_test.ts 2>&1 | tee "$REPORT_DIR/jwks-provider_test.log"
+      - name: Test tool-authorization_test.ts
+        run: |
+          set -euo pipefail
+          deno test --no-config --no-lock --cached-only --no-prompt --junit-path="$REPORT_DIR/tool-authorization_test-junit.xml" security/mcp-auth-authorization/tool-authorization_test.ts 2>&1 | tee "$REPORT_DIR/tool-authorization_test.log"
+      - name: Test privilege-escalation_test.ts
+        run: |
+          set -euo pipefail
+          deno test --no-config --no-lock --cached-only --no-prompt --junit-path="$REPORT_DIR/privilege-escalation_test-junit.xml" security/mcp-auth-authorization/privilege-escalation_test.ts 2>&1 | tee "$REPORT_DIR/privilege-escalation_test.log"
+      - name: Test provider-token-profile_test.ts
+        run: |
+          set -euo pipefail
+          deno test --no-config --no-lock --cached-only --no-prompt --junit-path="$REPORT_DIR/provider-token-profile_test-junit.xml" security/mcp-provider-profile/provider-token-profile_test.ts 2>&1 | tee "$REPORT_DIR/provider-token-profile_test.log"
+      - name: Test provider-compatibility_test.ts
+        run: |
+          set -euo pipefail
+          deno test --no-config --no-lock --cached-only --no-prompt --junit-path="$REPORT_DIR/provider-compatibility_test-junit.xml" security/mcp-provider-profile/provider-compatibility_test.ts 2>&1 | tee "$REPORT_DIR/provider-compatibility_test.log"
+      - name: Test provider-verification-contract_test.ts
+        run: |
+          set -euo pipefail
+          deno test --no-config --no-lock --cached-only --no-prompt --junit-path="$REPORT_DIR/provider-verification-contract_test-junit.xml" security/mcp-provider-verification/provider-verification-contract_test.ts 2>&1 | tee "$REPORT_DIR/provider-verification-contract_test.log"
+      - name: Test provider-verification-engine_test.ts
+        run: |
+          set -euo pipefail
+          deno test --no-config --no-lock --cached-only --no-prompt --junit-path="$REPORT_DIR/provider-verification-engine_test-junit.xml" security/mcp-provider-verification/provider-verification-engine_test.ts 2>&1 | tee "$REPORT_DIR/provider-verification-engine_test.log"
+      - name: Verify repository unchanged
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD --
+          git diff --cached --exit-code
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Validate exact JUnit results and cumulative gate
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,json,collections,xml.etree.ElementTree as ET
+          from pathlib import Path
+          def require(ok,message):
+              if not ok: raise SystemExit(message)
+          d=Path(os.environ["REPORT_DIR"])
+          inv=json.loads((d/"inventory.json").read_text())
+          expected={Path(p).stem+"-junit.xml" for p in inv["tests"]}
+          require({p.name for p in d.glob("*-junit.xml")}==expected,"JUnit inventory mismatch")
+          total=0
+          for p,names in inv["tests"].items():
+              root=ET.parse(d/(Path(p).stem+"-junit.xml")).getroot()
+              nodes=list(root.iter())
+              tag=lambda n:n.tag.split("}")[-1]
+              cases=[n.attrib.get("name","") for n in nodes if tag(n)=="testcase"]
+              require(collections.Counter(cases)==collections.Counter(names),"JUnit names mismatch: "+p)
+              require(not any(tag(n) in {"failure","error","skipped"} for n in nodes),"Nonpassing result: "+p)
+              for n in nodes:
+                  if tag(n) in {"testsuite","testsuites"}:
+                      require(all(int(n.attrib.get(k,"0"))==0 for k in ("failures","errors","skipped","disabled")),"Nonpassing suite: "+p)
+              total+=len(cases)
+              print("PASS:",p,len(cases))
+          require(total==400 and len(inv["tests"])==10,"Executed count mismatch")
+          result={"validation_status":"PASSED","commit":os.environ["GITHUB_SHA"],"baseline_commit":os.environ["BASELINE_COMMIT"],"historical_baseline":440,"historical_controls_not_rerun":120,"regression_tests_passed":320,"contract_tests_passed":40,"engine_tests_passed":40,"executed_tests":total,"passed_tests":total,"failed_tests":0,"skipped_tests":0,"cumulative_controls_accounted_for":120+total,"baseline_files":371,"repository_files":377,"source_sha_verified":20,"plan_sha_verified":True,"typescript_check_passed":True,"offline_validation_only":True,"provider_gaps_resolved":0}
+          for k in ("live_provider_verified","provider_compatibility_confirmed","runtime_authentication_integrated","authentication_granted","authorization_granted","protected_tools_enabled","account_access_enabled","administrative_access_enabled","token_issuance_enabled","production_authorization_granted","deployment_authorized","deployment_performed","all_cumulative_controls_executed_in_this_run"): result[k]=False
+          require(result["cumulative_controls_accounted_for"]==520,"Cumulative accounting mismatch")
+          (d/"unified-provider-verification-report.json").write_text(json.dumps(result,indent=2))
+          print("PASS: 400/400 executed; 520 cumulative including 120 historical not rerun")
+          print("Production Authorization: NOT GRANTED; Deployment: DISABLED")
+          PY
+      - name: Publish success summary
+        run: |
+          echo '## Offline gate PASSED — 400 executed / 520 cumulative (120 historical not rerun)' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Live gaps resolved: 0/8. Production authorization NOT GRANTED. Deployment DISABLED.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish failure summary
+        if: ${{ failure() }}
+        run: echo 'Offline gate FAILED — 520 target NOT CONFIRMED. No production authorization or deployment.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: worknely-provider-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: worknely-provider-verification-reports/
+          if-no-files-found: warn
+          retention-days: 30
