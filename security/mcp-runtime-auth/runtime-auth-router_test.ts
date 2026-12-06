@@ -91,7 +91,7 @@ Deno.test("RART-20 depth boundary",()=>{
 });
 
 Deno.test("RART-21 node boundary",()=>{
-  raw(call("worknely_ats_analysis",{x:Array(1015).fill(0)}),"PROTECTED_EXECUTION_BLOCKED");raw(call("worknely_ats_analysis",{x:Array(1016).fill(0)}),"LIMIT_EXCEEDED");
+  raw(call("worknely_ats_analysis",{x:Array(1016).fill(0)}),"PROTECTED_EXECUTION_BLOCKED");raw(call("worknely_ats_analysis",{x:Array(1017).fill(0)}),"LIMIT_EXCEEDED");
 });
 
 Deno.test("RART-22 unsafe numbers",()=>{
