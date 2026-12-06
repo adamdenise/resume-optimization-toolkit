@@ -1,5 +1,5 @@
 /*
- * WORKNELY V7.21.3.6-rc.1
+ * WORKNELY V7.21.3.6-rc.2
  * PERSONAL DATA EXPORT ENGINE
  * Authenticated Data Portability
  * Owner-Scoped Database Access
@@ -13,8 +13,8 @@
 
   "use strict";
 
-  const VERSION = "7.21.3.6-rc.1";
-  // Isolated candidate: not loaded by index. P4-P6 and independent harness pending.
+  const VERSION = "7.21.3.6-rc.2";
+  // Isolated candidate: not loaded by index. P5-P6 and independent harness pending.
   // Session marker is memory-only; refresh conservatively invalidates. Not server session proof.
   const REQUEST_MS=15000, PREPARATION_MS=120000, EXPIRY_MS=120000;
   const clock=()=>performance.now();
@@ -52,6 +52,59 @@
   const PAGE_SIZE = 100;
   const MAX_ROWS = 50000;
   const MAX_BYTES = 20 * 1024 * 1024;
+  const MAX_PAGES=1503, MAX_DEPTH=16, MAX_NODES=100000;
+  // P4: per-row JSON node/depth budget, global compact UTF-8 budget.
+  // Lexical ID ordering is conservative; database type/collation/uniqueness require live evidence.
+  // Provider response allocation and synchronous serialization cannot be preempted by JS timers.
+  // User-authored nested content is not a universal secret-detection surface.
+  const encoder=new TextEncoder();
+  const byteSize=value=>encoder.encode(value).byteLength;
+  function plain(value){
+    return value!==null && typeof value==="object" &&
+      [Object.prototype,null].includes(Object.getPrototypeOf(value));
+  }
+  function ownValue(value,key){
+    const d=Object.getOwnPropertyDescriptor(value,key);
+    if(!d?.enumerable || !Object.hasOwn(d,"value"))fail("EXPORT_FAILED");
+    return d.value;
+  }
+  function cloneJson(value,budget,depth=0,seen=new Set()){
+    if(++budget.nodes>MAX_NODES || depth>MAX_DEPTH)fail("EXPORT_LIMIT");
+    if(value===null || typeof value==="boolean")return value;
+    if(typeof value==="string"){
+      if(value.length>MAX_BYTES || (budget.text+=byteSize(value))>MAX_BYTES)fail("EXPORT_LIMIT");
+      return value;
+    }
+    if(typeof value==="number" && Number.isFinite(value))return value;
+    if(typeof value!=="object" || seen.has(value))fail("EXPORT_FAILED");
+    seen.add(value);
+    try{
+      if(Array.isArray(value)){
+        if(value.length>MAX_NODES || Reflect.ownKeys(value).length!==value.length+1)fail("EXPORT_FAILED");
+        const out=[];
+        for(let i=0;i<value.length;i++)out.push(cloneJson(ownValue(value,String(i)),budget,depth+1,seen));
+        return out;
+      }
+      if(!plain(value))fail("EXPORT_FAILED");
+      const out=Object.create(null);
+      for(const key of Reflect.ownKeys(value)){
+        if(typeof key!=="string" || ["__proto__","constructor","prototype"].includes(key))fail("EXPORT_FAILED");
+        if(key.length>MAX_BYTES || (budget.text+=byteSize(key))>MAX_BYTES)fail("EXPORT_LIMIT");
+        out[key]=cloneJson(ownValue(value,key),budget,depth+1,seen);
+      }
+      return out;
+    }finally{seen.delete(value);}
+  }
+  function projectRow(raw,table,uid){
+    if(!plain(raw))fail("EXPORT_FAILED");
+    const keys=EXPORT_COLUMNS[table].split(",");
+    const actual=Reflect.ownKeys(raw);
+    if(actual.length!==keys.length || actual.some(k=>!keys.includes(k)))fail("EXPORT_FAILED");
+    const row=Object.create(null), budget={nodes:0,text:0};
+    for(const key of keys)row[key]=cloneJson(ownValue(raw,key),budget);
+    if(row.user_id!==uid || typeof row.id!=="string" || !row.id.trim() || row.id.length>1024 || /[\x00-\x1f\x7f]/.test(row.id))fail("EXPORT_FAILED");
+    return row;
+  }
   const preparedDiscards = new Set();
 
   const TABLES = Object.freeze([
@@ -421,11 +474,13 @@
     let bytes = 0;
 
     let cursor = null;
+    const seenIds=new Set();
 
     while (true) {
 
       assertContext(context);
 
+      if(++context.op.pages>MAX_PAGES || clock()>=context.op.deadline)fail("EXPORT_LIMIT");
       let query = context.client
         .from(table)
         .select(EXPORT_COLUMNS[table])
@@ -449,36 +504,19 @@
         fail("EXPORT_FAILED");
       }
 
-      if (data.length === 0) break;
-
-      for (const row of data) {
-
-        if (
-          !row ||
-          row.user_id !== context.userId ||
-          typeof row.id !== "string"
-        ) {
-          fail("EXPORT_FAILED");
-        }
-
-        bytes += new Blob([JSON.stringify(row)]).size;
-        if (bytes > MAX_BYTES) fail("EXPORT_LIMIT");
-        rows.push(row);
-
-        if (rows.length > MAX_ROWS) {
-          fail("EXPORT_LIMIT");
-        }
-
+      if(data.length>PAGE_SIZE || Reflect.ownKeys(data).length!==data.length+1)fail("EXPORT_FAILED");
+      if(data.length===0)break;
+      for(let i=0;i<data.length;i++){
+        assertContext(context);
+        if(clock()>=context.op.deadline)fail("EXPORT_FAILED");
+        if(rows.length>=MAX_ROWS)fail("EXPORT_LIMIT");
+        const row=projectRow(ownValue(data,String(i)),table,context.userId);
+        if(seenIds.has(row.id) || (cursor!==null && row.id<=cursor))fail("EXPORT_FAILED");
+        const size=byteSize(JSON.stringify(row));
+        if(bytes+size>MAX_BYTES || context.op.totalBytes+size>MAX_BYTES)fail("EXPORT_LIMIT");
+        bytes+=size;context.op.totalBytes+=size;
+        seenIds.add(row.id);cursor=row.id;rows.push(row);
       }
-
-      const nextCursor =
-        data[data.length - 1].id;
-
-      if (nextCursor === cursor) {
-        fail("EXPORT_FAILED");
-      }
-
-      cursor = nextCursor;
 
     }
 
@@ -497,18 +535,17 @@
    */
 
   function buildProfile(user) {
-
-    return {
-      id: user.id,
-      email: user.email || null,
-      created_at: user.created_at || null,
-      updated_at: user.updated_at || null,
-      email_confirmed_at:
-        user.email_confirmed_at || null,
-      last_sign_in_at:
-        user.last_sign_in_at || null
-    };
-
+    if(!plain(user))fail("EXPORT_FAILED");
+    const out=Object.create(null);
+    for(const key of ["id","email","created_at","updated_at","email_confirmed_at","last_sign_in_at"]){
+      const d=Object.getOwnPropertyDescriptor(user,key);
+      const value=d?ownValue(user,key):null;
+      if(value!==null && (typeof value!=="string" || value.length>MAX_BYTES))fail("EXPORT_FAILED");
+      out[key]=value || null;
+    }
+    if(!out.id)fail("EXPORT_FAILED");
+    if(byteSize(JSON.stringify(out))>MAX_BYTES)fail("EXPORT_LIMIT");
+    return out;
   }
 
   function buildDocument(user, datasets) {
@@ -577,6 +614,7 @@
       2
     );
 
+    if(byteSize(json)>MAX_BYTES)fail("EXPORT_LIMIT");
     const blob = new Blob(
       [json],
       {
@@ -647,7 +685,7 @@
     if(!bindAuthentication())fail("CLIENT_UNAVAILABLE");
     invalidate();
     busy = true;
-    const op={generation,deadline:clock()+PREPARATION_MS,cancelled:false,abort:null};
+    const op={generation,deadline:clock()+PREPARATION_MS,cancelled:false,abort:null,pages:0,totalBytes:0};
     operation=op;
 
     try {
@@ -904,7 +942,7 @@
    * No database reads or writes.
    */
 
-  function selfTest(expectedRelease = "7.21.3.6-rc.1") {
+  function selfTest(expectedRelease = "7.21.3.6-rc.2") {
 
     const results = [];
 
@@ -1131,7 +1169,7 @@
 })();
 
 /*
- * END WORKNELY V7.21.3.6-rc.1
+ * END WORKNELY V7.21.3.6-rc.2
  * PERSONAL DATA EXPORT ENGINE
  * WORKNELY — PEOPLE TECHNOLOGY
  */
