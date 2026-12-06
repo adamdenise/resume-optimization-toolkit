@@ -1,4 +1,4 @@
-# Worknely Stage 06.10.5.1 V1.0.0 — isolated Deno/page-ceiling evidence
+# Worknely Stage 06.10.5.1 V1.0.1 — runner context remediation — isolated Deno/page-ceiling evidence
 # Source-only validation, no live database, no deployment, no production approval.
 name: Worknely Data Export Deno Validation
 on:
@@ -24,9 +24,13 @@ jobs:
     env:
       BASELINE: 0e4a49663eaac95c9ad071e723207db2b62fd3f7
       DENO_NO_UPDATE_CHECK: '1'
-      DENO_DIR: ${{ runner.temp }}/worknely-deno-cache
-      EVIDENCE: ${{ runner.temp }}/worknely-data-export-evidence
+      INITIAL_STAGE_COMMIT: cfc6d2a57d7eff6f08b94e7450071b2fa292451b
     steps:
+      - name: Initialize isolated runner paths
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/worknely-data-export-evidence" "$RUNNER_TEMP/worknely-deno-cache"
+          printf 'DENO_DIR=%s\nEVIDENCE=%s\n' "$RUNNER_TEMP/worknely-deno-cache" "$RUNNER_TEMP/worknely-data-export-evidence" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -46,13 +50,20 @@ jobs:
           base=os.environ['BASELINE']
           head=git('rev-parse','HEAD').decode().strip()
           assert head==os.environ['GITHUB_SHA']
-          assert git('rev-list','--parents','-n','1',head).decode().split()==[head,base]
+          initial=os.environ['INITIAL_STAGE_COMMIT']
+          assert git('rev-list','--parents','-n','1',head).decode().split()==[head,initial]
+          assert git('rev-list','--parents','-n','1',initial).decode().split()==[initial,base]
           a,b=tree(base),tree(head)
           added={'security/account-deletion/data-export-release-candidate-page-ceiling_test.ts','.github/workflows/worknely-data-export-deno-validation.yml'}
           assert len(a)==362 and len(b)==364
           assert set(b)-set(a)==added and set(a)<=set(b)
           assert all(a[p]==b[p] for p in a)
           assert all(b[p].startswith('100644 blob ') for p in added)
+          initial_tree=tree(initial)
+          assert set(initial_tree)==set(b)
+          assert {p for p in b if b[p]!=initial_tree[p]}=={'.github/workflows/worknely-data-export-deno-validation.yml'}
+          assert b['security/account-deletion/data-export-release-candidate-page-ceiling_test.ts'].split()[-1]=='e09d93a2919597ba53ab728837051d251424df7f'
+          assert initial_tree['.github/workflows/worknely-data-export-deno-validation.yml'].split()[-1]=='d2c22dc17a804f7d25b5c408bf7a0f4b1fde49d6'
           pins=json.loads("{\"security/account-deletion/data-export-release-candidate.js\":\"42d97bf990137426ac0f87be07c5cf5a2b639bb1\",\"security/account-deletion/data-export-release-candidate_test.ts\":\"b033e330ceeb998436823b68099dd0b6db73c67a\",\"security/account-deletion/data-export-release-candidate-boundary_test.ts\":\"7b98d4e66c87f453a29d18d00949fa291c68e9d6\",\"worknely-data-export.js\":\"9c136b81b1b8d171c80b72ee1b2b0ca2a176f1df\",\"worknely-privacy-center-v7.21.5.5.1.js\":\"0dd53546f3cfad81f7c8f7fe22961bd1ea6f8ea8\",\"index.html\":\"ff9f412683dfc5516bc2b85a2b97c5aa4a0dc24c\",\"supabase/functions/worknely-delete-account/index.ts\":\"fdbab580a755f868e7f504d27546ed53123530ad\",\".github/workflows/worknely-deletion-state-machine-security.yml\":\"0c963d06f0baf3c8b5bccdfa4cb345cc176f6863\"}")
           for path,sha in pins.items():
               assert b[path].split()[-1]==sha
