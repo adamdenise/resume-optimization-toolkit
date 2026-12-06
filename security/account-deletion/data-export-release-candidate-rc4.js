@@ -278,7 +278,10 @@
 
   function checkHandoff(){
     const handoff=handoffBusy;
-    if(!handoff || handoff.cancelled)return;
+    // Cleanup has a distinct lifetime: discarded is expected after finalization.
+    // Keep the reservation and native record until cleanup completes. Explicit
+    // invalidation still cancels; the terminal context/deadline guard still applies.
+    if(!handoff || handoff.cancelled || handoff.phase==="cleaning")return;
     try{handoff.check();}catch{handoff.expire();}
   }
 
@@ -866,7 +869,7 @@
         }
         let cancel;
         const cancelled=new Promise(resolve=>{cancel=()=>resolve(false);});
-        const handoff={cancel,cancelled:false,record:null,check:()=>guard(handoff),expire:discard};
+        const handoff={cancel,cancelled:false,phase:"active",record:null,check:()=>guard(handoff),expire:discard};
         // Reservation before File/canShare/URL/DOM calls; no await before native share.
         ownHandoff=handoff;handoffBusy=handoff;
         let url=null,link=null,initiated=false,outcome=null,blob=null,shareFile=null;
@@ -914,6 +917,9 @@
           }
         }catch{outcome=null;}
         finally{
+          // Enter before any potentially reentrant cleanup callback.
+          // This is not a success or settlement signal and does not release admission.
+          handoff.phase="cleaning";
           blob=null;shareFile=null;
           try{if(link)link.remove();}catch{markCleanupUncertain();}
           if(url && (!initiated || !outcome || !urlTimers.has(url) || handoff.cancelled || cleanupUncertain))revokeUrl(url);
