@@ -22,7 +22,8 @@
   function bounded(op,start) {
     return new Promise((resolve,reject)=>{
       if(operation!==op || op.cancelled || op.generation!==generation) {reject(new Error("SESSION_CHANGED"));return;}
-      const remaining=Math.min(REQUEST_MS,op.deadline-clock());
+      const requestDeadline=Math.min(clock()+REQUEST_MS,op.deadline);
+      const remaining=requestDeadline-clock();
       if(remaining<=0){reject(new Error("EXPORT_FAILED"));return;}
       const controller=new AbortController();
       let done=false;
@@ -35,7 +36,7 @@
       const timer=setTimeout(stop,remaining);
       op.abort=stop;
       Promise.resolve().then(()=>{if(!done)return start(controller.signal);}).then(value=>{
-        if(clock()>=op.deadline || op.cancelled || op.generation!==generation)stop();
+        if(clock()>=requestDeadline || op.cancelled || op.generation!==generation)stop();
         else finish(null,value);
       },error=>finish(error));
     });
@@ -209,7 +210,7 @@
 
   const objectUrls = new Set();
   const urlTimers = new Map();
-  let handoffBusy = false;
+  let handoffBusy = null;
 
   function getLanguage() {
 
@@ -287,6 +288,7 @@
   function invalidate() {
 
     generation += 1;
+    if(handoffBusy){const previous=handoffBusy;handoffBusy=null;previous.cancel();}
     if(operation){const old=operation;operation=null;old.cancelled=true;old.abort?.();busy=false;}
     for (const discard of preparedDiscards) discard();
     preparedDiscards.clear();
@@ -759,7 +761,13 @@
           discard();
           return {ok:false,code:"DOWNLOAD_FAILED",message:t("DOWNLOAD_FAILED")};
         }
-        downloading=true;handoffBusy=true;
+        downloading=true;
+        let cancelHandoff;
+        const cancelled=new Promise((_,reject)=>{cancelHandoff=()=>reject(new Error("DOWNLOAD_FAILED"));});
+        // Observe cancellation even if synchronous browser code invalidates before share.
+        cancelled.catch(()=>{});
+        const handoff={cancel:cancelHandoff};
+        handoffBusy=handoff;
         let url=null,link=null,initiated=false;
         try{
           guard();
@@ -774,7 +782,7 @@
             guard();
             if(supported){
               // No await before share: preserve transient user activation.
-              await navigator.share({files:[shareFile]});
+              await Promise.race([navigator.share({files:[shareFile]}),cancelled]);
               guard();
               return {ok:true,initiated:true,method:"native-share"};
             }
@@ -800,7 +808,7 @@
           try{if(link)link.remove();}catch{}
           if(url && (!initiated || !urlTimers.has(url)))revokeUrl(url);
           discard();
-          downloading=false;handoffBusy=false;
+          downloading=false;if(handoffBusy===handoff)handoffBusy=null;
         }
       }
 
