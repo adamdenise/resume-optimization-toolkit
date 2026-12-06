@@ -1,0 +1,164 @@
+# Worknely Stage 06.10.5.1 V1.0.0 — isolated Deno/page-ceiling evidence
+# Source-only validation, no live database, no deployment, no production approval.
+name: Worknely Data Export Deno Validation
+on:
+  push:
+    branches: [security/account-deletion-completion]
+    paths:
+      - 'security/account-deletion/data-export-release-candidate-page-ceiling_test.ts'
+      - '.github/workflows/worknely-data-export-deno-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: worknely-data-export-deno-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/security/account-deletion-completion'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASELINE: 0e4a49663eaac95c9ad071e723207db2b62fd3f7
+      DENO_NO_UPDATE_CHECK: '1'
+      DENO_DIR: ${{ runner.temp }}/worknely-deno-cache
+      EVIDENCE: ${{ runner.temp }}/worknely-data-export-evidence
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact baseline, two additions and test inventory
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(['git',*args])
+          def tree(ref):
+              entries=git('ls-tree','-r','-z',ref).split(b'\0')
+              return {p.decode():meta.decode() for meta,p in (x.split(b'\t',1) for x in entries if x)}
+          base=os.environ['BASELINE']
+          head=git('rev-parse','HEAD').decode().strip()
+          assert head==os.environ['GITHUB_SHA']
+          assert git('rev-list','--parents','-n','1',head).decode().split()==[head,base]
+          a,b=tree(base),tree(head)
+          added={'security/account-deletion/data-export-release-candidate-page-ceiling_test.ts','.github/workflows/worknely-data-export-deno-validation.yml'}
+          assert len(a)==362 and len(b)==364
+          assert set(b)-set(a)==added and set(a)<=set(b)
+          assert all(a[p]==b[p] for p in a)
+          assert all(b[p].startswith('100644 blob ') for p in added)
+          pins=json.loads("{\"security/account-deletion/data-export-release-candidate.js\":\"42d97bf990137426ac0f87be07c5cf5a2b639bb1\",\"security/account-deletion/data-export-release-candidate_test.ts\":\"b033e330ceeb998436823b68099dd0b6db73c67a\",\"security/account-deletion/data-export-release-candidate-boundary_test.ts\":\"7b98d4e66c87f453a29d18d00949fa291c68e9d6\",\"worknely-data-export.js\":\"9c136b81b1b8d171c80b72ee1b2b0ca2a176f1df\",\"worknely-privacy-center-v7.21.5.5.1.js\":\"0dd53546f3cfad81f7c8f7fe22961bd1ea6f8ea8\",\"index.html\":\"ff9f412683dfc5516bc2b85a2b97c5aa4a0dc24c\",\"supabase/functions/worknely-delete-account/index.ts\":\"fdbab580a755f868e7f504d27546ed53123530ad\",\".github/workflows/worknely-deletion-state-machine-security.yml\":\"0c963d06f0baf3c8b5bccdfa4cb345cc176f6863\"}")
+          for path,sha in pins.items():
+              assert b[path].split()[-1]==sha
+              assert git('hash-object',path).decode().strip()==sha
+          for path in added:
+              assert git('hash-object',path).decode().strip()==b[path].split()[-1]
+          expected=json.loads("{\"security/account-deletion/data-export-release-candidate_test.ts\":[\"RC01 independent release pin\",\"RC02 consent and owner\",\"RC03 projection and handoff\",\"RC04 exact page and terminator\",\"RC reject foreign\",\"RC reject extra\",\"RC reject missing\",\"RC reject nested cycle\",\"RC reject nested depth\",\"RC reject invalid id\",\"RC duplicate page\",\"RC oversized page\",\"RC stale cancel\",\"RC stale replace\",\"RC stale session\",\"RC stale logout\",\"RC stale pagehide\",\"RC stale recovery\",\"RC request timeout and late response\",\"RC delayed timer deadline\",\"RC exact expiry\",\"RC discard\",\"RC concurrent preparation\",\"RC native rejection no fallback\",\"RC native concurrency and cancellation\",\"RC URL cancellation\",\"RC six languages\",\"RC aggregate bytes\"],\"security/account-deletion/data-export-release-candidate-boundary_test.ts\":[\"RB01 exact 50000 rows\",\"RB02 row 50001 denied\",\"RB03 aggregate limit precedes 1503 page ceiling\",\"RB04 exact nested depth 16\",\"RB05 nested depth 17 denied\",\"RB06 exact 100000 nodes\",\"RB07 100001 nodes denied\",\"RB08 accessor rejected\",\"RB09 exact final bytes\",\"RB10 final bytes plus one\",\"RB11 UTF8 byte accounting\",\"RB request deadline 14999\",\"RB request deadline 15000\",\"RB request deadline 15001\",\"RB15 overall deadline\",\"RB16 generation fencing\",\"RB17 native late settlement\",\"RB18 native old settlement cannot unlock new handoff\"],\"security/account-deletion/data-export-release-candidate-page-ceiling_test.ts\":[\"PC01 independent 1499 pages allowed\",\"PC02 independent 1503 pages allowed\",\"PC03 independent 1504th page blocked before query\"]}")
+          names=[n for group in expected.values() for n in group]
+          assert [len(x) for x in expected.values()]==[28,18,3]
+          assert len(names)==len(set(names))==49
+          source=Path('supabase/functions/worknely-delete-account/index.ts').read_text()
+          for marker in ('const DELETION_ENABLED = false;','const DRY_RUN_ONLY = true;','const SECURITY_LOCK = true;'):
+              assert marker in source
+          Path(os.environ['EVIDENCE'],'inventory.json').write_text(json.dumps({
+              'baseline':base,'commit':head,'tree':git('rev-parse','HEAD^{tree}').decode().strip(),
+              'preserved':362,'added':{p:b[p].split()[-1] for p in sorted(added)},
+              'pins':pins,'groups':expected,'expectedTests':49,'denoVersion':'2.9.8',
+              'nativeShareSettlementVisibility':'OPEN','realSafari':'OPEN',
+              'securityLock':'ACTIVE_IN_SOURCE','was':'DEFERRED','productionAuthorizationGranted':False,
+              'deploymentAuthorized':False},indent=2))
+          print('PASS: 362 original files preserved, exactly two additions, expected inventory 28+18+3=49')
+          PY
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+      - name: Compile with cached-only Deno
+        id: compile
+        run: |
+          set -euo pipefail
+          deno --version
+          test "$(deno --version | head -1 | cut -d' ' -f2)" = "2.9.8"
+          deno check --no-config --cached-only security/account-deletion/data-export-release-candidate_test.ts security/account-deletion/data-export-release-candidate-boundary_test.ts security/account-deletion/data-export-release-candidate-page-ceiling_test.ts
+      - name: Execute exactly 49 isolated tests
+        id: execute
+        run: |
+          set -euo pipefail
+          # Tool installation/checkout may use network; test execution has no network permission.
+          # Native Deno TextEncoder; mocked browser/auth/time; read permission only for pinned candidate.
+          deno test --no-config --cached-only --no-prompt --allow-read=security/account-deletion/data-export-release-candidate.js --junit-path="$RUNNER_TEMP/worknely-data-export-raw.xml" security/account-deletion/data-export-release-candidate_test.ts security/account-deletion/data-export-release-candidate-boundary_test.ts security/account-deletion/data-export-release-candidate-page-ceiling_test.ts
+      - name: Validate exact JUnit inventory and publish sanitized evidence
+        if: always()
+        env:
+          COMPILE_OUTCOME: ${{ steps.compile.outcome }}
+          EXECUTE_OUTCOME: ${{ steps.execute.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          python3 - <<'PY'
+          import json,os,xml.etree.ElementTree as ET
+          from pathlib import Path
+          d=Path(os.environ['EVIDENCE'])
+          report={'status':'INCOMPLETE','counts':None,'expectedTests':49,
+                  'baseline':os.environ['BASELINE'],'commit':os.environ['GITHUB_SHA'],
+                  'nativeShareSettlementVisibility':'OPEN','realSafari':'OPEN',
+                  'securityLock':'ACTIVE_IN_SOURCE','was':'DEFERRED',
+                  'productionAuthorizationGranted':False,'deploymentAuthorized':False}
+          def write():
+              (d/'report.json').write_text(json.dumps(report,indent=2))
+          write()
+          inv=json.loads((d/'inventory.json').read_text())
+          expected=[n for names in inv['groups'].values() for n in names]
+          root=ET.parse(Path(os.environ['RUNNER_TEMP'],'worknely-data-export-raw.xml')).getroot()
+          cases=list(root.iter('testcase'))
+          assert len(cases)==49 and sorted(c.get('name') for c in cases)==sorted(expected)
+          counts=dict(passed=0,failed=0,errors=0,skipped=0)
+          outcomes={}
+          suite=ET.Element('testsuite',name='Worknely Data Export Deno',tests='49')
+          for c in cases:
+              n=c.get('name')
+              out=ET.SubElement(suite,'testcase',name=n)
+              kinds=[k for k in ('failure','error','skipped') if c.find(k) is not None]
+              assert len(kinds)<=1
+              kind=kinds[0] if kinds else None
+              outcome={'failure':'failed','error':'errors','skipped':'skipped',None:'passed'}[kind]
+              counts[outcome]+=1
+              outcomes[n]=outcome
+              if kind: ET.SubElement(out,kind)
+          for key,value in [('failures',counts['failed']),('errors',counts['errors']),('skipped',counts['skipped'])]:
+              suite.set(key,str(value))
+          ET.ElementTree(suite).write(d/'junit.xml',encoding='utf-8',xml_declaration=True)
+          group_counts={p:{k:sum(outcomes[n]==k for n in ns) for k in counts} for p,ns in inv['groups'].items()}
+          passed=(counts==dict(passed=49,failed=0,errors=0,skipped=0)
+                  and os.environ['COMPILE_OUTCOME']=='success' and os.environ['EXECUTE_OUTCOME']=='success')
+          report.update(status='PASS' if passed else 'FAIL',counts=counts,groups=group_counts,
+                        executed=49-counts['skipped'],denoVersion='2.9.8',
+                        pageCeiling=group_counts['security/account-deletion/data-export-release-candidate-page-ceiling_test.ts'],
+                        browserMockOnly=True)
+          write()
+          print(json.dumps(report))
+          assert passed
+          PY
+      - name: Verify no repository mutation
+        if: always()
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          git diff --cached --exit-code
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Upload allowlisted evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: worknely-data-export-deno-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/worknely-data-export-evidence/inventory.json
+            ${{ runner.temp }}/worknely-data-export-evidence/junit.xml
+            ${{ runner.temp }}/worknely-data-export-evidence/report.json
+          if-no-files-found: error
+          retention-days: 30
