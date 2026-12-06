@@ -1,4 +1,4 @@
-# Worknely Stage 04.2.1 V1.0.1 — offline synthetic validation only
+# Worknely Stage 05.2 V1.1.0 — offline synthetic validation only
 name: Worknely Deletion State Machine Security
 on:
   push:
@@ -18,14 +18,14 @@ jobs:
       run:
         shell: bash
     env:
-      BASELINE: 554efc8b3975ff65c7111839a3c756617665a750
+      BASELINE: 910d4db5118b8974a8aa1b8b70afefc15104905c
       DENO_NO_UPDATE_CHECK: '1'
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify immutable baseline and exact addition
+      - name: Verify immutable baseline and exact workflow change
         run: |
           set -euo pipefail
           export EVIDENCE="$RUNNER_TEMP/deletion-evidence"
@@ -37,15 +37,16 @@ jobs:
               entries=subprocess.check_output(['git','ls-tree','-r','-z',ref]).split(b'\0')
               return {p:meta for meta,p in (x.split(b'\t',1) for x in entries if x)}
           a=tree(os.environ['BASELINE']); b=tree('HEAD')
-          assert len(a)==347 and len(b)==348
-          assert all(b.get(k)==v for k,v in a.items())
-          assert set(b)-set(a)=={b'.github/workflows/worknely-deletion-state-machine-security.yml'}
+          assert len(a)==350 and len(b)==350 and set(a)==set(b)
+          assert {k for k in a if a[k]!=b[k]}=={b'.github/workflows/worknely-deletion-state-machine-security.yml'}
           pins={
               'COMPLETION-PLAN.md':'a2855098d43a0ea45621924b693524f7b4848b6a',
               'DATA-INVENTORY-CONTRACT.md':'48ca9db58d4ec733f59f48a3010ae3404113b542',
               'DELETION-SECURITY-CONTRACT.md':'b5e1ad118117298ae8a318ced521e914d11d758e',
               'deletion-state-machine.ts':'241d3ebc91cbcb00a1a8d1c7b80c628adc47cb00',
-              'deletion-state-machine_test.ts':'0d0464828c0f33c393334621add27af1d76a2fe8'}
+              'deletion-state-machine_test.ts':'0d0464828c0f33c393334621add27af1d76a2fe8',
+              'synthetic-deletion-executor.ts':'171aee8e65052091db5608d9e5860207a4717d5c',
+              'synthetic-deletion-executor_test.ts':'6cf0355f203c4b11c0c8fb4a698378cf3bda2fc3'}
           for name,sha in pins.items():
               path='security/account-deletion/'+name
               assert subprocess.check_output(['git','hash-object',path],text=True).strip()==sha
@@ -53,8 +54,11 @@ jobs:
           source=open('security/account-deletion/deletion-state-machine_test.ts').read()
           names=re.findall(r'Deno\.test\("([^"]+)"',source)
           assert len(names)==40 and [n.split()[0] for n in names]==[f'DSMT-{i:02}' for i in range(1,41)]
+          extra=re.findall(r'Deno\.test\("([^"]+)"',open('security/account-deletion/synthetic-deletion-executor_test.ts').read())
+          assert len(extra)==60 and [n.split()[0] for n in extra]==[f'SDET-{i:02}' for i in range(1,61)]
+          names+=extra
           with open(os.environ['EVIDENCE']+'/inventory.json','w') as f: json.dump({'tests':names,'pins':pins,'baseline':os.environ['BASELINE'],'commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()},f)
-          print('PASS: 347 original blobs preserved; exact 40-test inventory')
+          print('PASS: 349 original blobs preserved; exact 100-test inventory')
           PY
       - uses: denoland/setup-deno@v2
         with:
@@ -64,11 +68,11 @@ jobs:
           set -euo pipefail
           deno --version
           test "$(deno --version | head -1 | cut -d' ' -f2)" = "2.9.8"
-          deno check --no-config --cached-only security/account-deletion/deletion-state-machine.ts security/account-deletion/deletion-state-machine_test.ts
+          deno check --no-config --cached-only security/account-deletion/deletion-state-machine.ts security/account-deletion/deletion-state-machine_test.ts security/account-deletion/synthetic-deletion-executor.ts security/account-deletion/synthetic-deletion-executor_test.ts
       - name: Execute offline tests
         run: |
           set -euo pipefail
-          deno test --no-config --cached-only --no-prompt --junit-path="$RUNNER_TEMP/deletion-raw.xml" security/account-deletion/deletion-state-machine_test.ts
+          deno test --no-config --cached-only --no-prompt --junit-path="$RUNNER_TEMP/deletion-raw.xml" security/account-deletion/deletion-state-machine_test.ts security/account-deletion/synthetic-deletion-executor_test.ts
       - name: Validate JUnit and generate allowlisted evidence
         if: always()
         run: |
@@ -80,9 +84,9 @@ jobs:
           root=E.parse(os.environ['RUNNER_TEMP']+'/deletion-raw.xml').getroot()
           cases=list(root.iter('testcase'))
           names=[c.get('name') for c in cases]
-          assert len(cases)==40 and sorted(names)==sorted(expected)
+          assert len(cases)==100 and sorted(names)==sorted(expected)
           counts={k:0 for k in ('passed','failed','errors','skipped')}
-          suite=E.Element('testsuite',name='DSMT',tests='40')
+          suite=E.Element('testsuite',name='DSMT-SDET',tests='100')
           for c in cases:
               out=E.SubElement(suite,'testcase',name=c.get('name'))
               kinds=[k for k in ('failure','error','skipped') if c.find(k) is not None]
@@ -93,9 +97,9 @@ jobs:
               else: counts['passed']+=1
           for k,v in [('failures',counts['failed']),('errors',counts['errors']),('skipped',counts['skipped'])]: suite.set(k,str(v))
           E.ElementTree(suite).write(d+'/junit.xml',encoding='utf-8',xml_declaration=True)
-          with open(d+'/report.json','w') as f: json.dump({**counts,'executed':40-counts['skipped'],'mcpHistoricalBaseline':680,'productionAuthorizationGranted':False,'deploymentAuthorized':False},f)
+          with open(d+'/report.json','w') as f: json.dump({**counts,'executed':100-counts['skipped'],'mcpHistoricalBaseline':680,'productionAuthorizationGranted':False,'deploymentAuthorized':False},f)
           print(counts)
-          assert counts=={'passed':40,'failed':0,'errors':0,'skipped':0}
+          assert counts=={'passed':100,'failed':0,'errors':0,'skipped':0}
           PY
       - name: Verify working tree unchanged
         if: always()
