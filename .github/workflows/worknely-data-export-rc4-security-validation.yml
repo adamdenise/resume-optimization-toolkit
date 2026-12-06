@@ -1,0 +1,142 @@
+# Stage 06.10.5.4 V1.0.0 — exact rc.4 isolated validation; no deployment
+name: Worknely Data Export RC4 Security Validation
+on:
+  push:
+    branches: [security/account-deletion-completion]
+    paths:
+      - 'security/account-deletion/data-export-release-candidate-rc4_test.ts'
+      - '.github/workflows/worknely-data-export-rc4-security-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: worknely-rc4-security-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/security/account-deletion-completion'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASELINE: e58ecf6c63e7759a4f1edb258ec9678deea94d40
+      DENO_NO_UPDATE_CHECK: '1'
+    steps:
+      - name: Initialize isolated runner paths
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/rc4-evidence" "$RUNNER_TEMP/rc4-deno-cache"
+          printf 'DENO_DIR=%s\nEVIDENCE=%s\n' "$RUNNER_TEMP/rc4-deno-cache" "$RUNNER_TEMP/rc4-evidence" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify immutable baseline and exact inventory
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,subprocess
+          from pathlib import Path
+          def git(*args): return subprocess.check_output(['git',*args])
+          def tree(ref):
+              return {p.decode():meta.decode() for meta,p in (x.split(b'\t',1) for x in git('ls-tree','-r','-z',ref).split(b'\0') if x)}
+          base=os.environ['BASELINE']; head=git('rev-parse','HEAD').decode().strip()
+          assert head==os.environ['GITHUB_SHA']
+          assert git('rev-list','--parents','-n','1',head).decode().split()==[head,base]
+          a,b=tree(base),tree(head)
+          added={'security/account-deletion/data-export-release-candidate-rc4_test.ts','.github/workflows/worknely-data-export-rc4-security-validation.yml'}
+          assert len(a)==366 and len(b)==368 and set(b)-set(a)==added and set(a)<=set(b)
+          assert all(a[p]==b[p] for p in a)
+          assert all(b[p].startswith('100644 blob ') for p in added)
+          pins=json.loads("{\"security/account-deletion/data-export-release-candidate-rc4.js\":\"72214ab9eca29934ef234e7ed4d8c295bd9fa70c\",\"security/account-deletion/NATIVE-SHARE-SETTLEMENT-REMEDIATION-BLUEPRINT.md\":\"2ab344d81a51400b12de07e3fd93f1cf6e22a6a2\",\"security/account-deletion/data-export-release-candidate_test.ts\":\"b033e330ceeb998436823b68099dd0b6db73c67a\",\"security/account-deletion/data-export-release-candidate-boundary_test.ts\":\"7b98d4e66c87f453a29d18d00949fa291c68e9d6\",\"security/account-deletion/data-export-release-candidate-page-ceiling_test.ts\":\"e09d93a2919597ba53ab728837051d251424df7f\",\"security/account-deletion/data-export-release-candidate.js\":\"42d97bf990137426ac0f87be07c5cf5a2b639bb1\",\"worknely-data-export.js\":\"9c136b81b1b8d171c80b72ee1b2b0ca2a176f1df\",\"worknely-privacy-center-v7.21.5.5.1.js\":\"0dd53546f3cfad81f7c8f7fe22961bd1ea6f8ea8\",\"index.html\":\"ff9f412683dfc5516bc2b85a2b97c5aa4a0dc24c\",\"supabase/functions/worknely-delete-account/index.ts\":\"fdbab580a755f868e7f504d27546ed53123530ad\",\".github/workflows/worknely-data-export-deno-validation.yml\":\"26140418f05d0ad5f6239e0df701dba44d00348a\"}")
+          for path,sha in pins.items():
+              assert b[path].split()[-1]==sha
+              assert git('hash-object',path).decode().strip()==sha
+          for path in added: assert git('hash-object',path).decode().strip()==b[path].split()[-1]
+          inv=json.loads("{\"groups\":{\"RC\":[\"RC01 independent release pin\",\"RC02 consent and owner\",\"RC03 projection and handoff\",\"RC04 exact page and terminator\",\"RC reject foreign\",\"RC reject extra\",\"RC reject missing\",\"RC reject nested cycle\",\"RC reject nested depth\",\"RC reject invalid id\",\"RC duplicate page\",\"RC oversized page\",\"RC stale cancel\",\"RC stale replace\",\"RC stale session\",\"RC stale logout\",\"RC stale pagehide\",\"RC stale recovery\",\"RC request timeout and late response\",\"RC delayed timer deadline\",\"RC exact expiry\",\"RC discard\",\"RC concurrent preparation\",\"RC native rejection no fallback\",\"RC native concurrency and cancellation\",\"RC URL cancellation\",\"RC six languages\",\"RC aggregate bytes\"],\"RB\":[\"RB01 exact 50000 rows\",\"RB02 row 50001 denied\",\"RB03 aggregate limit precedes 1503 page ceiling\",\"RB04 exact nested depth 16\",\"RB05 nested depth 17 denied\",\"RB06 exact 100000 nodes\",\"RB07 100001 nodes denied\",\"RB08 accessor rejected\",\"RB09 exact final bytes\",\"RB10 final bytes plus one\",\"RB11 UTF8 byte accounting\",\"RB request deadline 14999\",\"RB request deadline 15000\",\"RB request deadline 15001\",\"RB15 overall deadline\",\"RB16 generation fencing\",\"RB17 native late settlement\",\"RB18 native old settlement cannot unlock new handoff\"],\"PC\":[\"PC01 independent 1499 pages allowed\",\"PC02 independent 1503 pages allowed\",\"PC03 independent 1504th page blocked before query\"],\"NS\":[\"NS-01 synchronous reservation and original invocation\",\"NS-02 pending blocks reads\",\"NS-03 repeat gesture blocked\",\"NS-04 native fulfillment strict outcome\",\"NS-05 native rejection no fallback\",\"NS-06 AbortError sanitized\",\"NS-07 missing share browser path\",\"NS-08 canShare false browser path\",\"NS-09 canShare throw before invocation\",\"NS-10 reentrant cancellation canShare\",\"NS-11 File constructor invalidation\",\"NS-12 reentrant share cancellation\",\"NS-13 synchronous throw uncertain\",\"NS-14 malformed return uncertain\",\"NS-15 logical cancel independent settlement\",\"NS-16 repeated cancel idempotent\",\"NS-17 quarantine blocks new reads\",\"NS-18 discard own pending\",\"NS-19 discard old success harmless\",\"NS-20 late fulfillment after cancellation\",\"NS-21 late rejection after cancellation\",\"NS-22 settled record blocks through cleanup\",\"NS-23 cleanup throw fails closed\",\"NS-24 never settled original stays blocked\",\"NS-25 119999ms not expired\",\"NS-26 120000ms expires logical only\",\"NS-27 delayed expiry timer guard\",\"NS-28 wall clock first observed guard\",\"NS-30 engine locale during quarantine\",\"NS-31 refresh retains original record\",\"NS-32 logout different owner\",\"NS-33 client replacement and recovery\",\"NS-35 repeated old promise resolution\",\"NS-36 serialized cleanup and stale discard\",\"NS-38 engine pagehide retains quarantine\",\"NS-40 synthetic persisted restore pending\",\"NS-41 synthetic restore after settlement\",\"NS-42 lifecycle notification no unlock\",\"NS-43 same realm duplicate and conflict\",\"NS-45 busy false but direct admission blocked\",\"NS-46 browser URL owned lifetime\",\"NS-47 global conflict at native settlement\",\"NS-48 terminal branch scope and side effects\"]},\"deferredNS\":{\"NS-29\":\"UI 119000ms expiry while downloading; Privacy Center not implemented\",\"NS-34\":\"stale UI cancel handler fencing; global cancelExport has no owner parameter\",\"NS-37\":\"UI mount replacement and stale render\",\"NS-39\":\"UI-first lifecycle ordering\",\"NS-44\":\"UI rejects malformed/missing state or forged readiness\"},\"partialNS\":{\"NS-30\":\"engine translation and quarantine only; localized accessible UI pending\",\"NS-35\":\"native Promise repeated resolution and stale capability; impossible duplicate observer not injected\",\"NS-36\":\"cleanup serialization and stale discard; overlapping old finally is deliberately unreachable\",\"NS-38\":\"engine pagehide only; UI ordering pending\",\"NS-40\":\"synthetic persisted event, not real BFCache\",\"NS-41\":\"synthetic restore, not actual browser\",\"NS-42\":\"synthetic lifecycle notifications only\",\"NS-43\":\"same-window duplicate/global conflict; cross-document reset open\",\"NS-45\":\"direct engine admission only; UI pending\",\"NS-47\":\"engine global conflict only; manifest authority and UI pending\",\"NS-48\":\"mocked side-effect counters, projection and terminal paths; actual storage/OS/database/ UI audit pending\"},\"historicalMapping\":{\"RC01 independent release pin\":\"rc.4 global/event/version and independent wrong rc.3 pin\",\"RC03 projection and handoff\":\"export_engine_version rc.4; original scope assertions retained\",\"RC native concurrency and cancellation\":\"deny before original settlement\",\"RB17 native late settlement\":\"quarantine before original settlement, then fresh prepare\",\"RB18 native old settlement cannot unlock new handoff\":\"second denied until first settled; stale old resolution/discard cannot unlock next\"},\"expectedTests\":92,\"expectedNS\":43,\"realSafari\":\"OPEN\",\"nativeShareSettlementVisibility\":\"OPEN\",\"productionAuthorizationGranted\":false}")
+          groups=inv['groups']; names=[n for ns in groups.values() for n in ns]
+          assert [len(x) for x in groups.values()]==[28,18,3,43]
+          assert len(names)==len(set(names))==92
+          ns_ids={n.split()[0] for n in groups['NS']}
+          assert ns_ids.isdisjoint(inv['deferredNS'])
+          assert ns_ids|set(inv['deferredNS'])=={f'NS-{i:02}' for i in range(1,49)}
+          assert set(inv['partialNS'])<=ns_ids
+          source=Path('supabase/functions/worknely-delete-account/index.ts').read_text()
+          for marker in ('const DELETION_ENABLED = false;','const DRY_RUN_ONLY = true;','const SECURITY_LOCK = true;'): assert marker in source
+          inv.update(baseline=base,commit=head,pins=pins,preserved=366,added={p:b[p].split()[-1] for p in sorted(added)},denoVersion='2.9.8',securityLock='ACTIVE_IN_SOURCE',was='DEFERRED',deploymentAuthorized=False)
+          Path(os.environ['EVIDENCE'],'inventory.json').write_text(json.dumps(inv,indent=2))
+          print('PASS: 366 originals intact; 49 mapped historical + 43 NS = 92 planned tests; 5 NS deferred, 11 partial.')
+          PY
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+      - name: Compile cached-only
+        id: compile
+        run: |
+          set -euo pipefail
+          deno --version
+          test "$(deno --version | head -1 | cut -d' ' -f2)" = "2.9.8"
+          deno check --no-config --cached-only security/account-deletion/data-export-release-candidate-rc4_test.ts
+      - name: Execute isolated rc4 tests
+        id: execute
+        run: |
+          set -euo pipefail
+          deno test --no-config --cached-only --no-prompt --allow-read=security/account-deletion/data-export-release-candidate-rc4.js --junit-path="$RUNNER_TEMP/rc4-raw.xml" security/account-deletion/data-export-release-candidate-rc4_test.ts
+      - name: Validate JUnit and report actual outcomes
+        if: always()
+        env:
+          COMPILE_OUTCOME: ${{ steps.compile.outcome }}
+          EXECUTE_OUTCOME: ${{ steps.execute.outcome }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,xml.etree.ElementTree as ET
+          from pathlib import Path
+          d=Path(os.environ['EVIDENCE'])
+          report={'status':'INCOMPLETE','counts':None,'expectedTests':92,'baseline':os.environ['BASELINE'],'commit':os.environ['GITHUB_SHA'],'nativeShareSettlementVisibility':'OPEN','realSafari':'OPEN','productionAuthorizationGranted':False,'deploymentAuthorized':False,'securityLock':'ACTIVE_IN_SOURCE','was':'DEFERRED'}
+          def write(): (d/'report.json').write_text(json.dumps(report,indent=2))
+          write()
+          inv=json.loads((d/'inventory.json').read_text())
+          root=ET.parse(Path(os.environ['RUNNER_TEMP'],'rc4-raw.xml')).getroot()
+          cases=list(root.iter('testcase'))
+          expected=[n for ns in inv['groups'].values() for n in ns]
+          assert len(cases)==92 and sorted(c.get('name') for c in cases)==sorted(expected)
+          counts=dict(passed=0,failed=0,errors=0,skipped=0); outcomes={}
+          suite=ET.Element('testsuite',name='Worknely RC4 isolated',tests='92')
+          for c in cases:
+              n=c.get('name'); out=ET.SubElement(suite,'testcase',name=n)
+              kinds=[k for k in ('failure','error','skipped') if c.find(k) is not None]
+              assert len(kinds)<=1
+              kind=kinds[0] if kinds else None
+              result={'failure':'failed','error':'errors','skipped':'skipped',None:'passed'}[kind]
+              counts[result]+=1; outcomes[n]=result
+              if kind: ET.SubElement(out,kind)
+          for k,v in [('failures',counts['failed']),('errors',counts['errors']),('skipped',counts['skipped'])]: suite.set(k,str(v))
+          ET.ElementTree(suite).write(d/'junit.xml',encoding='utf-8',xml_declaration=True)
+          groups={g:{k:sum(outcomes[n]==k for n in ns) for k in counts} for g,ns in inv['groups'].items()}
+          passed=(counts==dict(passed=92,failed=0,errors=0,skipped=0) and os.environ['COMPILE_OUTCOME']=='success' and os.environ['EXECUTE_OUTCOME']=='success')
+          report.update(status='PASS' if passed else 'FAIL',counts=counts,groups=groups,executed=92-counts['skipped'],failedTests=[n for n,v in outcomes.items() if v!='passed'],deferredNS=inv['deferredNS'],partialNS=inv['partialNS'],historicalMapping=inv['historicalMapping'],browserMockOnly=True,denoVersion='2.9.8')
+          write()
+          print(json.dumps(report))
+          assert passed
+          PY
+      - name: Verify repository unchanged
+        if: always()
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          git diff --cached --exit-code
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Upload allowlisted evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: worknely-rc4-security-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/rc4-evidence/inventory.json
+            ${{ runner.temp }}/rc4-evidence/junit.xml
+            ${{ runner.temp }}/rc4-evidence/report.json
+          if-no-files-found: error
+          retention-days: 30
