@@ -1,0 +1,1525 @@
+
+# ============================================================
+# WORKNELY MCP UNIFIED PROVIDER SECURITY VALIDATION
+# Workflow Version: 1.0.0
+# Historical Security Baseline: 360
+# Historical Controls Not Rerun: 120
+# Regression Tests: 240
+# Provider Token Profile Tests: 40
+# Provider Compatibility Tests: 40
+# Expected Executed Tests: 320
+# Cumulative Security Target: 440
+# Production Authorization: NOT GRANTED
+# Deployment: DISABLED
+# ============================================================
+
+name: Worknely MCP Unified Provider Security
+
+on:
+  push:
+    branches:
+      - security/mcp-provider-token-profile-v2
+    paths:
+      - 'security/**'
+      - '.github/workflows/worknely-mcp-provider-security.yml'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worknely-mcp-provider-security-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  WORKFLOW_VERSION: '1.0.0'
+
+  EXPECTED_BRANCH: security/mcp-provider-token-profile-v2
+
+  BASELINE_COMMIT: c0db9e920e5b991e8a91587246e9f23f878d1315
+
+  BASELINE_FILE_COUNT: '366'
+
+  EXPECTED_REPOSITORY_FILE_COUNT: '371'
+
+  DENO_VERSION: '2.9.8'
+
+  HISTORICAL_SECURITY_BASELINE: '360'
+
+  HISTORICAL_CONTROLS_NOT_RERUN: '120'
+
+  EXPECTED_REGRESSION_TESTS: '240'
+
+  EXPECTED_PROFILE_TESTS: '40'
+
+  EXPECTED_COMPATIBILITY_TESTS: '40'
+
+  EXPECTED_NEW_TESTS: '80'
+
+  EXPECTED_EXECUTED_TESTS: '320'
+
+  EXPECTED_CUMULATIVE_CONTROLS: '440'
+
+  REPORT_DIR: worknely-provider-security-reports
+
+  AUTH_CONFIG_SHA: 511d9fe45507395de2139c3e89334c6c3b2a488d
+
+  AUTH_CONFIG_TEST_SHA: 0e0a72ecc0b00ccdbcaf5f6e62550b7b2548109a
+
+  METADATA_SHA: e3b87d1dceeed886cc1b8963c8fce87f045eaa63
+
+  METADATA_TEST_SHA: f258701c229d8dae20f60223130cb73f04b02858
+
+  JWT_VALIDATOR_SHA: 44ec433f7f15981e2e2f5016b7299f00172a7cd0
+
+  JWKS_PROVIDER_SHA: ce036b0909ae9365c4b0ddcbdf56ea4ba279bf56
+
+  JWT_TEST_SHA: de0ffdba1e327f0d0f6127bafe7a3e0498852c32
+
+  JWKS_TEST_SHA: 55afb49c9b29fde0980906cfbd3b0ae897ddea3e
+
+  TOOL_AUTHORIZATION_SHA: ba2d5466e0e1a05b82e7a6c80c7cc4edb7707a24
+
+  AUTHORIZATION_RESPONSE_SHA: 25b5f390bbb71f97e84b867da467436c03918189
+
+  TOOL_AUTHORIZATION_TEST_SHA: 369658a1f3546d346219267a74e51d3fdd22d5c7
+
+  PRIVILEGE_ESCALATION_TEST_SHA: f46e7c538e15ca3ecd61d26e418553519a83c339
+
+  PROVIDER_PROFILE_SHA: 224b228d5c0b8bb8fec6d43e9d5054fd24b47cd7
+
+  PROVIDER_PROFILE_TEST_SHA: bdd0b14bce2d22ff3d433e3582662b552495616a
+
+  PROVIDER_COMPATIBILITY_SHA: c846b6d0c51427454994406a34a8af11740c24be
+
+  PROVIDER_COMPATIBILITY_TEST_SHA: 02ad4d5d5808728751cffe11a7846c5c1bb99fa8
+
+jobs:
+
+  provider-security:
+
+    name: Unified Provider Security Gate
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 20
+
+    steps:
+
+      # ======================================================
+      # 01. CHECKOUT REPOSITORY
+      # ======================================================
+
+      - name: Checkout approved repository revision
+
+        uses: actions/checkout@v7
+
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # ======================================================
+      # 02. VALIDATE EXECUTION CONTEXT
+      # ======================================================
+
+      - name: Validate branch and repository context
+
+        run: |
+          set -euo pipefail
+
+          test "$GITHUB_REPOSITORY" = \
+            "adamdenise/resume-optimization-toolkit"
+
+          test "$GITHUB_REF" = \
+            "refs/heads/$EXPECTED_BRANCH"
+
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+          git cat-file -e "${BASELINE_COMMIT}^{commit}"
+
+          git merge-base --is-ancestor \
+            "$BASELINE_COMMIT" HEAD
+
+          test -z "$(git status --porcelain)"
+
+          echo "PASS: Approved repository and branch"
+
+          echo "PASS: Historical baseline is an ancestor"
+
+          echo "PASS: Clean checkout"
+
+      # ======================================================
+      # 03. INITIALIZE REPORT DIRECTORY
+      # ======================================================
+
+      - name: Initialize security reports
+
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$REPORT_DIR"
+
+          printf '%s\n' \
+            "Worknely MCP Unified Provider Security" \
+            "Workflow Version: $WORKFLOW_VERSION" \
+            "Commit: $GITHUB_SHA" \
+            "Branch: $EXPECTED_BRANCH" \
+            "Production Authorization: NOT GRANTED" \
+            "Deployment: DISABLED" \
+            > "$REPORT_DIR/execution-context.txt"
+
+      # ======================================================
+      # 04. VERIFY COMPLETE HISTORICAL BASELINE
+      # ======================================================
+
+      - name: Verify all historical Git blobs and file modes
+
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          def read_tree(revision):
+              output = subprocess.check_output([
+                  "git",
+                  "ls-tree",
+                  "-r",
+                  "-z",
+                  revision
+              ])
+
+              entries = {}
+
+              for record in output.split(b"\0"):
+                  if not record:
+                      continue
+
+                  metadata, raw_path = record.split(b"\t", 1)
+
+                  mode, kind, sha = metadata.decode().split()
+
+                  path = raw_path.decode("utf-8")
+
+                  require(
+                      path not in entries,
+                      f"Duplicate Git path: {path}"
+                  )
+
+                  entries[path] = {
+                      "mode": mode,
+                      "type": kind,
+                      "sha": sha
+                  }
+
+              return entries
+
+          baseline = read_tree(
+              os.environ["BASELINE_COMMIT"]
+          )
+
+          current = read_tree("HEAD")
+
+          expected_baseline = int(
+              os.environ["BASELINE_FILE_COUNT"]
+          )
+
+          expected_current = int(
+              os.environ["EXPECTED_REPOSITORY_FILE_COUNT"]
+          )
+
+          require(
+              len(baseline) == expected_baseline,
+              "Historical baseline count mismatch"
+          )
+
+          require(
+              len(current) == expected_current,
+              "Current repository count mismatch"
+          )
+
+          changed = [
+              path
+              for path, entry in baseline.items()
+              if current.get(path) != entry
+          ]
+
+          require(
+              not changed,
+              f"Historical files modified or removed: {changed}"
+          )
+
+          approved_additions = {
+              "security/mcp-provider-profile/provider-token-profile.ts",
+              "security/mcp-provider-profile/provider-token-profile_test.ts",
+              "security/mcp-provider-profile/provider-compatibility.ts",
+              "security/mcp-provider-profile/provider-compatibility_test.ts",
+              ".github/workflows/worknely-mcp-provider-security.yml"
+          }
+
+          actual_additions = (
+              set(current) - set(baseline)
+          )
+
+          require(
+              actual_additions == approved_additions,
+              "Unexpected repository additions: "
+              + str(sorted(
+                  actual_additions ^ approved_additions
+              ))
+          )
+
+          for path in approved_additions:
+              require(
+                  current[path]["type"] == "blob",
+                  f"Invalid Git object type: {path}"
+              )
+
+              require(
+                  current[path]["mode"] == "100644",
+                  f"Invalid file mode: {path}"
+              )
+
+          report = {
+              "status": "PASSED",
+              "baseline_commit": os.environ["BASELINE_COMMIT"],
+              "current_commit": os.environ["GITHUB_SHA"],
+              "historical_files_expected": expected_baseline,
+              "historical_files_unchanged": len(baseline),
+              "current_repository_files": len(current),
+              "historical_files_modified": len(changed),
+              "approved_additions": sorted(approved_additions),
+              "unexpected_additions": [],
+              "production_authorization_granted": False
+          }
+
+          destination = Path(
+              os.environ["REPORT_DIR"]
+          ) / "baseline-integrity.json"
+
+          destination.write_text(
+              json.dumps(report, indent=2) + "\n"
+          )
+
+          print(
+              f"PASS: {len(baseline)}/{expected_baseline} "
+              "historical files unchanged"
+          )
+
+          print(
+              f"PASS: {len(current)}/{expected_current} "
+              "repository files"
+          )
+
+          print("PASS: Exact approved additions")
+          PY
+
+      # ======================================================
+      # 05. VERIFY APPROVED SECURITY SOURCE SHA
+      # ======================================================
+
+      - name: Verify 16 approved security source Git SHA values
+
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          inventory = {
+              "security/mcp-auth-foundation/auth-config.ts":
+                  "AUTH_CONFIG_SHA",
+
+              "security/mcp-auth-foundation/auth-config_test.ts":
+                  "AUTH_CONFIG_TEST_SHA",
+
+              "security/mcp-auth-metadata/auth-metadata.ts":
+                  "METADATA_SHA",
+
+              "security/mcp-auth-metadata/auth-metadata_test.ts":
+                  "METADATA_TEST_SHA",
+
+              "security/mcp-auth-jwt/jwt-validator.ts":
+                  "JWT_VALIDATOR_SHA",
+
+              "security/mcp-auth-jwt/jwks-provider.ts":
+                  "JWKS_PROVIDER_SHA",
+
+              "security/mcp-auth-jwt/jwt-validator_test.ts":
+                  "JWT_TEST_SHA",
+
+              "security/mcp-auth-jwt/jwks-provider_test.ts":
+                  "JWKS_TEST_SHA",
+
+              "security/mcp-auth-authorization/tool-authorization.ts":
+                  "TOOL_AUTHORIZATION_SHA",
+
+              "security/mcp-auth-authorization/authorization-response.ts":
+                  "AUTHORIZATION_RESPONSE_SHA",
+
+              "security/mcp-auth-authorization/tool-authorization_test.ts":
+                  "TOOL_AUTHORIZATION_TEST_SHA",
+
+              "security/mcp-auth-authorization/privilege-escalation_test.ts":
+                  "PRIVILEGE_ESCALATION_TEST_SHA",
+
+              "security/mcp-provider-profile/provider-token-profile.ts":
+                  "PROVIDER_PROFILE_SHA",
+
+              "security/mcp-provider-profile/provider-token-profile_test.ts":
+                  "PROVIDER_PROFILE_TEST_SHA",
+
+              "security/mcp-provider-profile/provider-compatibility.ts":
+                  "PROVIDER_COMPATIBILITY_SHA",
+
+              "security/mcp-provider-profile/provider-compatibility_test.ts":
+                  "PROVIDER_COMPATIBILITY_TEST_SHA"
+          }
+
+          if len(inventory) != 16:
+              raise SystemExit("Invalid SHA inventory")
+
+          results = []
+
+          for path, variable in inventory.items():
+
+              expected = os.environ[variable]
+
+              source = Path(path)
+
+              if not source.is_file() or source.is_symlink():
+                  raise SystemExit(
+                      f"Invalid source file: {path}"
+                  )
+
+              committed = subprocess.check_output([
+                  "git",
+                  "rev-parse",
+                  f"HEAD:{path}"
+              ], text=True).strip()
+
+              working = subprocess.check_output([
+                  "git",
+                  "hash-object",
+                  "--no-filters",
+                  path
+              ], text=True).strip()
+
+              passed = (
+                  committed == expected
+                  and working == expected
+              )
+
+              results.append({
+                  "path": path,
+                  "expected_sha": expected,
+                  "committed_sha": committed,
+                  "working_sha": working,
+                  "passed": passed
+              })
+
+              if not passed:
+                  raise SystemExit(
+                      f"SHA integrity failure: {path}"
+                  )
+
+              print(f"PASS: {path}")
+
+          report = {
+              "status": "PASSED",
+              "expected_files": 16,
+              "verified_files": len(results),
+              "files": results
+          }
+
+          destination = Path(
+              os.environ["REPORT_DIR"]
+          ) / "source-sha-integrity.json"
+
+          destination.write_text(
+              json.dumps(report, indent=2) + "\n"
+          )
+
+          print("PASS: 16/16 security source SHA values")
+          PY
+
+      # ======================================================
+      # 06. VERIFY EXACT TEST FILE INVENTORY
+      # ======================================================
+
+      - name: Verify exact regression and provider test files
+
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          regression_files = [
+              "security/mcp-auth-foundation/auth-config_test.ts",
+              "security/mcp-auth-metadata/auth-metadata_test.ts",
+              "security/mcp-auth-jwt/jwt-validator_test.ts",
+              "security/mcp-auth-jwt/jwks-provider_test.ts",
+              "security/mcp-auth-authorization/tool-authorization_test.ts",
+              "security/mcp-auth-authorization/privilege-escalation_test.ts"
+          ]
+
+          provider_files = {
+              "security/mcp-provider-profile/provider-token-profile_test.ts":
+                  "PTP",
+
+              "security/mcp-provider-profile/provider-compatibility_test.ts":
+                  "PCP"
+          }
+
+          expected_files = (
+              set(regression_files) | set(provider_files)
+          )
+
+          actual_files = {
+              path.as_posix()
+              for path in Path("security").glob(
+                  "mcp-*/**/*_test.ts"
+              )
+          }
+
+          if actual_files != expected_files:
+              raise SystemExit(
+                  "Unexpected test inventory: "
+                  + str(sorted(actual_files ^ expected_files))
+              )
+
+          inventory = {}
+
+          for path in sorted(expected_files):
+
+              source = Path(path).read_text(
+                  encoding="utf-8"
+              )
+
+              names = re.findall(
+                  r'Deno\s*\.\s*test\s*\(\s*["\']([^"\']+)["\']',
+                  source
+              )
+
+              declarations = re.findall(
+                  r'\bDeno\s*\.\s*test\s*\(',
+                  source
+              )
+
+              if len(names) != len(declarations):
+                  raise SystemExit(
+                      f"Unrecognized test declaration: {path}"
+                  )
+
+              if len(names) != len(set(names)):
+                  raise SystemExit(
+                      f"Duplicate test names: {path}"
+                  )
+
+              if not names:
+                  raise SystemExit(
+                      f"Empty test inventory: {path}"
+                  )
+
+              inventory[path] = {
+                  "count": len(names),
+                  "names": names
+              }
+
+              if path in provider_files:
+
+                  prefix = provider_files[path]
+
+                  expected_ids = [
+                      f"{prefix}-{index:02d}"
+                      for index in range(1, 41)
+                  ]
+
+                  actual_ids = [
+                      name.split(":", 1)[0]
+                      for name in names
+                  ]
+
+                  if actual_ids != expected_ids:
+                      raise SystemExit(
+                          f"Invalid {prefix} test IDs"
+                      )
+
+                  if len(names) != 40:
+                      raise SystemExit(
+                          f"Invalid {prefix} test count"
+                      )
+
+              print(f"PASS: {path}: {len(names)} tests")
+
+          regression_count = sum(
+              inventory[path]["count"]
+              for path in regression_files
+          )
+
+          provider_count = sum(
+              inventory[path]["count"]
+              for path in provider_files
+          )
+
+          total_count = (
+              regression_count + provider_count
+          )
+
+          if regression_count != int(
+              os.environ["EXPECTED_REGRESSION_TESTS"]
+          ):
+              raise SystemExit(
+                  "Regression test count mismatch"
+              )
+
+          if provider_count != int(
+              os.environ["EXPECTED_NEW_TESTS"]
+          ):
+              raise SystemExit(
+                  "Provider test count mismatch"
+              )
+
+          if total_count != int(
+              os.environ["EXPECTED_EXECUTED_TESTS"]
+          ):
+              raise SystemExit(
+                  "Total test inventory mismatch"
+              )
+
+          report = {
+              "status": "PASSED",
+              "regression_tests": regression_count,
+              "provider_tests": provider_count,
+              "total_declared_tests": total_count,
+              "files": inventory
+          }
+
+          destination = Path(
+              os.environ["REPORT_DIR"]
+          ) / "test-inventory.json"
+
+          destination.write_text(
+              json.dumps(report, indent=2) + "\n"
+          )
+
+          print(
+              f"PASS: {regression_count} regression tests"
+          )
+
+          print(
+              f"PASS: {provider_count} new provider tests"
+          )
+
+          print(
+              f"PASS: {total_count} declared tests"
+          )
+          PY
+
+      # ======================================================
+      # 07. INSTALL PINNED DENO RUNTIME
+      # ======================================================
+
+      - name: Install approved Deno runtime
+
+        uses: denoland/setup-deno@v2
+
+        with:
+          deno-version: v2.9.8
+
+      # ======================================================
+      # 08. VERIFY DENO RUNTIME VERSION
+      # ======================================================
+
+      - name: Verify exact Deno runtime version
+
+        run: |
+          set -euo pipefail
+
+          deno --version \
+            | tee "$REPORT_DIR/deno-version.txt"
+
+          actual="$(
+            deno --version \
+              | head -n 1 \
+              | awk '{print $2}'
+          )"
+
+          test "$actual" = "$DENO_VERSION"
+
+          echo "PASS: Pinned Deno runtime $DENO_VERSION"
+
+      # ======================================================
+      # 09. TYPESCRIPT COMPILATION GATE
+      # ======================================================
+
+      - name: TypeScript check all security components
+
+        run: |
+          set -euo pipefail
+
+          deno check \
+            --no-config \
+            --no-lock \
+            security/mcp-auth-foundation/auth-config.ts \
+            security/mcp-auth-foundation/auth-config_test.ts \
+            security/mcp-auth-metadata/auth-metadata.ts \
+            security/mcp-auth-metadata/auth-metadata_test.ts \
+            security/mcp-auth-jwt/jwt-validator.ts \
+            security/mcp-auth-jwt/jwt-validator_test.ts \
+            security/mcp-auth-jwt/jwks-provider.ts \
+            security/mcp-auth-jwt/jwks-provider_test.ts \
+            security/mcp-auth-authorization/tool-authorization.ts \
+            security/mcp-auth-authorization/tool-authorization_test.ts \
+            security/mcp-auth-authorization/authorization-response.ts \
+            security/mcp-auth-authorization/privilege-escalation_test.ts \
+            security/mcp-provider-profile/provider-token-profile.ts \
+            security/mcp-provider-profile/provider-token-profile_test.ts \
+            security/mcp-provider-profile/provider-compatibility.ts \
+            security/mcp-provider-profile/provider-compatibility_test.ts \
+            2>&1 | tee "$REPORT_DIR/typescript-check.log"
+
+          echo "PASS: TypeScript security compilation"
+
+      # ======================================================
+      # 10. AUTH CONFIG REGRESSION TESTS
+      # ======================================================
+
+      - name: Execute authentication configuration regression
+
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --no-prompt \
+            --junit-path="$REPORT_DIR/auth-config-junit.xml" \
+            security/mcp-auth-foundation/auth-config_test.ts \
+            2>&1 | tee "$REPORT_DIR/auth-config.log"
+
+      # ======================================================
+      # 11. AUTH METADATA REGRESSION TESTS
+      # ======================================================
+
+      - name: Execute authentication metadata regression
+
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --no-prompt \
+            --junit-path="$REPORT_DIR/auth-metadata-junit.xml" \
+            security/mcp-auth-metadata/auth-metadata_test.ts \
+            2>&1 | tee "$REPORT_DIR/auth-metadata.log"
+
+      # ======================================================
+      # 12. JWT VALIDATOR REGRESSION TESTS
+      # ======================================================
+
+      - name: Execute JWT validator regression
+
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --no-prompt \
+            --junit-path="$REPORT_DIR/jwt-validator-junit.xml" \
+            security/mcp-auth-jwt/jwt-validator_test.ts \
+            2>&1 | tee "$REPORT_DIR/jwt-validator.log"
+
+      # ======================================================
+      # 13. JWKS PROVIDER REGRESSION TESTS
+      # ======================================================
+
+      - name: Execute JWKS provider regression
+
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --no-prompt \
+            --junit-path="$REPORT_DIR/jwks-provider-junit.xml" \
+            security/mcp-auth-jwt/jwks-provider_test.ts \
+            2>&1 | tee "$REPORT_DIR/jwks-provider.log"
+
+      # ======================================================
+      # 14. TOOL AUTHORIZATION REGRESSION TESTS
+      # ======================================================
+
+      - name: Execute tool authorization regression
+
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --no-prompt \
+            --junit-path="$REPORT_DIR/tool-authorization-junit.xml" \
+            security/mcp-auth-authorization/tool-authorization_test.ts \
+            2>&1 | tee "$REPORT_DIR/tool-authorization.log"
+
+      # ======================================================
+      # 15. PRIVILEGE ESCALATION REGRESSION TESTS
+      # ======================================================
+
+      - name: Execute privilege escalation regression
+
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --no-prompt \
+            --junit-path="$REPORT_DIR/privilege-escalation-junit.xml" \
+            security/mcp-auth-authorization/privilege-escalation_test.ts \
+            2>&1 | tee "$REPORT_DIR/privilege-escalation.log"
+
+      # ======================================================
+      # 16. PROVIDER TOKEN PROFILE SECURITY TESTS
+      # ======================================================
+
+      - name: Execute 40 Provider Token Profile security tests
+
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --no-prompt \
+            --junit-path="$REPORT_DIR/provider-token-profile-junit.xml" \
+            security/mcp-provider-profile/provider-token-profile_test.ts \
+            2>&1 | tee "$REPORT_DIR/provider-token-profile.log"
+
+      # ======================================================
+      # 17. PROVIDER COMPATIBILITY SECURITY TESTS
+      # ======================================================
+
+      - name: Execute 40 Provider Compatibility security tests
+
+        run: |
+          set -euo pipefail
+
+          deno test \
+            --no-config \
+            --no-lock \
+            --no-prompt \
+            --junit-path="$REPORT_DIR/provider-compatibility-junit.xml" \
+            security/mcp-provider-profile/provider-compatibility_test.ts \
+            2>&1 | tee "$REPORT_DIR/provider-compatibility.log"
+
+      # ======================================================
+      # 18. VERIFY EXACT EXECUTED TEST RESULTS
+      # ======================================================
+
+      - name: Verify JUnit results and exact executed test names
+
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import collections
+          import json
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report_dir = Path(
+              os.environ["REPORT_DIR"]
+          )
+
+          inventory = json.loads(
+              (report_dir / "test-inventory.json").read_text()
+          )
+
+          suites = {
+              "auth-config-junit.xml": (
+                  "security/mcp-auth-foundation/auth-config_test.ts",
+                  "regression"
+              ),
+
+              "auth-metadata-junit.xml": (
+                  "security/mcp-auth-metadata/auth-metadata_test.ts",
+                  "regression"
+              ),
+
+              "jwt-validator-junit.xml": (
+                  "security/mcp-auth-jwt/jwt-validator_test.ts",
+                  "regression"
+              ),
+
+              "jwks-provider-junit.xml": (
+                  "security/mcp-auth-jwt/jwks-provider_test.ts",
+                  "regression"
+              ),
+
+              "tool-authorization-junit.xml": (
+                  "security/mcp-auth-authorization/tool-authorization_test.ts",
+                  "regression"
+              ),
+
+              "privilege-escalation-junit.xml": (
+                  "security/mcp-auth-authorization/privilege-escalation_test.ts",
+                  "regression"
+              ),
+
+              "provider-token-profile-junit.xml": (
+                  "security/mcp-provider-profile/provider-token-profile_test.ts",
+                  "provider_profile"
+              ),
+
+              "provider-compatibility-junit.xml": (
+                  "security/mcp-provider-profile/provider-compatibility_test.ts",
+                  "provider_compatibility"
+              )
+          }
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          def local_name(tag):
+              return tag.rsplit("}", 1)[-1]
+
+          totals = {
+              "regression": 0,
+              "provider_profile": 0,
+              "provider_compatibility": 0
+          }
+
+          suite_reports = []
+
+          for filename, (source, category) in suites.items():
+
+              report_path = report_dir / filename
+
+              require(
+                  report_path.is_file(),
+                  f"Missing JUnit report: {filename}"
+              )
+
+              root = ET.parse(report_path).getroot()
+
+              require(
+                  local_name(root.tag) in {
+                      "testsuite",
+                      "testsuites"
+                  },
+                  f"Invalid JUnit root: {filename}"
+              )
+
+              cases = [
+                  node
+                  for node in root.iter()
+                  if local_name(node.tag) == "testcase"
+              ]
+
+              expected_names = (
+                  inventory["files"][source]["names"]
+              )
+
+              actual_names = [
+                  case.attrib.get("name", "")
+                  for case in cases
+              ]
+
+              require(
+                  collections.Counter(actual_names)
+                  == collections.Counter(expected_names),
+                  f"Executed test name mismatch: {filename}"
+              )
+
+              require(
+                  len(cases) == len(expected_names),
+                  f"Executed test count mismatch: {filename}"
+              )
+
+              for node in root.iter():
+
+                  tag = local_name(node.tag)
+
+                  require(
+                      tag not in {
+                          "failure",
+                          "error",
+                          "skipped"
+                      },
+                      f"Non-passing test result: {filename}"
+                  )
+
+                  if tag in {"testsuite", "testsuites"}:
+
+                      for attribute in [
+                          "failures",
+                          "errors",
+                          "skipped",
+                          "disabled"
+                      ]:
+
+                          require(
+                              int(
+                                  node.attrib.get(
+                                      attribute,
+                                      "0"
+                                  )
+                              ) == 0,
+                              f"Nonzero {attribute}: {filename}"
+                          )
+
+              totals[category] += len(cases)
+
+              suite_reports.append({
+                  "source": source,
+                  "report": filename,
+                  "category": category,
+                  "expected": len(expected_names),
+                  "passed": len(cases),
+                  "failed": 0,
+                  "errors": 0,
+                  "skipped": 0
+              })
+
+              print(
+                  f"PASS: {filename}: "
+                  f"{len(cases)}/{len(expected_names)}"
+              )
+
+          expected = {
+              "regression": int(
+                  os.environ["EXPECTED_REGRESSION_TESTS"]
+              ),
+
+              "provider_profile": int(
+                  os.environ["EXPECTED_PROFILE_TESTS"]
+              ),
+
+              "provider_compatibility": int(
+                  os.environ["EXPECTED_COMPATIBILITY_TESTS"]
+              )
+          }
+
+          require(
+              totals == expected,
+              "Executed category totals mismatch"
+          )
+
+          executed = sum(totals.values())
+
+          require(
+              executed == int(
+                  os.environ["EXPECTED_EXECUTED_TESTS"]
+              ),
+              "Executed total mismatch"
+          )
+
+          report = {
+              "status": "PASSED",
+              "regression_tests_passed": totals["regression"],
+              "provider_profile_tests_passed": totals["provider_profile"],
+              "provider_compatibility_tests_passed": totals["provider_compatibility"],
+              "executed_tests": executed,
+              "passed_tests": executed,
+              "failed_tests": 0,
+              "skipped_tests": 0,
+              "suites": suite_reports
+          }
+
+          (report_dir / "executed-test-results.json").write_text(
+              json.dumps(report, indent=2) + "\n"
+          )
+
+          print(
+              f"PASS: {executed}/{executed} executed tests"
+          )
+          PY
+
+      # ======================================================
+      # 19. VERIFY NO TRACKED FILE MODIFICATIONS
+      # ======================================================
+
+      - name: Verify repository remains unchanged after tests
+
+        run: |
+          set -euo pipefail
+
+          git diff --exit-code HEAD --
+
+          git diff --cached --exit-code
+
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+          echo "PASS: No tracked repository modifications"
+
+      # ======================================================
+      # 20. GENERATE CUMULATIVE SECURITY REPORT
+      # ======================================================
+
+      - name: Generate verified cumulative security report
+
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report_dir = Path(
+              os.environ["REPORT_DIR"]
+          )
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          def read_report(filename):
+              data = json.loads(
+                  (report_dir / filename).read_text()
+              )
+
+              require(
+                  data.get("status") == "PASSED",
+                  f"Invalid prerequisite report: {filename}"
+              )
+
+              return data
+
+          baseline_integrity = read_report(
+              "baseline-integrity.json"
+          )
+
+          sha_integrity = read_report(
+              "source-sha-integrity.json"
+          )
+
+          inventory = read_report(
+              "test-inventory.json"
+          )
+
+          results = read_report(
+              "executed-test-results.json"
+          )
+
+          historical_baseline = int(
+              os.environ["HISTORICAL_SECURITY_BASELINE"]
+          )
+
+          historical_not_rerun = int(
+              os.environ["HISTORICAL_CONTROLS_NOT_RERUN"]
+          )
+
+          regression = results[
+              "regression_tests_passed"
+          ]
+
+          profile = results[
+              "provider_profile_tests_passed"
+          ]
+
+          compatibility = results[
+              "provider_compatibility_tests_passed"
+          ]
+
+          new_tests = profile + compatibility
+
+          executed = results["executed_tests"]
+
+          cumulative = (
+              historical_not_rerun + executed
+          )
+
+          require(
+              historical_baseline == 360,
+              "Historical baseline mismatch"
+          )
+
+          require(
+              historical_not_rerun == 120,
+              "Historical control count mismatch"
+          )
+
+          require(
+              historical_not_rerun + regression
+              == historical_baseline,
+              "Historical accounting mismatch"
+          )
+
+          require(
+              regression == 240,
+              "Regression accounting mismatch"
+          )
+
+          require(
+              profile == 40 and compatibility == 40,
+              "Provider test accounting mismatch"
+          )
+
+          require(
+              new_tests == 80,
+              "New test accounting mismatch"
+          )
+
+          require(
+              executed == 320,
+              "Executed test accounting mismatch"
+          )
+
+          require(
+              results["passed_tests"] == executed,
+              "Not all executed tests passed"
+          )
+
+          require(
+              results["failed_tests"] == 0
+              and results["skipped_tests"] == 0,
+              "Non-passing test results detected"
+          )
+
+          require(
+              cumulative == historical_baseline + new_tests,
+              "Duplicate cumulative accounting detected"
+          )
+
+          require(
+              cumulative == int(
+                  os.environ["EXPECTED_CUMULATIVE_CONTROLS"]
+              ),
+              "Cumulative target mismatch"
+          )
+
+          require(
+              baseline_integrity[
+                  "historical_files_unchanged"
+              ] == 366,
+              "Historical integrity mismatch"
+          )
+
+          require(
+              sha_integrity["verified_files"] == 16,
+              "Security source SHA mismatch"
+          )
+
+          require(
+              inventory["total_declared_tests"] == executed,
+              "Declared and executed test totals differ"
+          )
+
+          report = {
+              "project": "Worknely MCP",
+              "component": "Unified Provider Security",
+              "workflow_version": os.environ["WORKFLOW_VERSION"],
+              "commit": os.environ["GITHUB_SHA"],
+              "baseline_commit": os.environ["BASELINE_COMMIT"],
+              "branch": os.environ["EXPECTED_BRANCH"],
+              "validation_status": "PASSED",
+              "historical_security_baseline": historical_baseline,
+              "historical_controls_not_rerun": historical_not_rerun,
+              "historical_controls_source": "prior validated baseline",
+              "regression_tests_passed": regression,
+              "provider_profile_tests_passed": profile,
+              "provider_compatibility_tests_passed": compatibility,
+              "new_tests_passed": new_tests,
+              "executed_tests": executed,
+              "passed_tests": results["passed_tests"],
+              "failed_tests": results["failed_tests"],
+              "skipped_tests": results["skipped_tests"],
+              "cumulative_controls_accounted_for": cumulative,
+              "cumulative_target": 440,
+              "all_cumulative_controls_executed_in_this_run": False,
+              "historical_files_unchanged": 366,
+              "repository_files": 371,
+              "security_source_sha_verified": 16,
+              "typescript_check_passed": True,
+              "offline_validation_only": True,
+              "provider_compatibility_gaps": 8,
+              "provider_compatibility_gaps_resolved": 0,
+              "live_provider_verified": False,
+              "provider_compatibility_confirmed": False,
+              "runtime_authentication_integrated": False,
+              "authentication_granted": False,
+              "authorization_granted": False,
+              "protected_tools_enabled": False,
+              "account_access_enabled": False,
+              "administrative_access_enabled": False,
+              "token_issuance_enabled": False,
+              "production_authorization_granted": False,
+              "deployment_authorized": False,
+              "deployment_performed": False
+          }
+
+          destination = (
+              report_dir / "unified-provider-security-report.json"
+          )
+
+          destination.write_text(
+              json.dumps(report, indent=2) + "\n"
+          )
+
+          print(json.dumps(report, indent=2))
+          PY
+
+      # ======================================================
+      # 21. FINAL OFFLINE SECURITY GATE
+      # ======================================================
+
+      - name: Enforce final offline provider security gate
+
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(
+              (
+                  Path(os.environ["REPORT_DIR"])
+                  / "unified-provider-security-report.json"
+              ).read_text()
+          )
+
+          required_values = {
+              "validation_status": "PASSED",
+              "historical_security_baseline": 360,
+              "historical_controls_not_rerun": 120,
+              "regression_tests_passed": 240,
+              "provider_profile_tests_passed": 40,
+              "provider_compatibility_tests_passed": 40,
+              "new_tests_passed": 80,
+              "executed_tests": 320,
+              "passed_tests": 320,
+              "failed_tests": 0,
+              "skipped_tests": 0,
+              "cumulative_controls_accounted_for": 440,
+              "cumulative_target": 440,
+              "historical_files_unchanged": 366,
+              "repository_files": 371,
+              "security_source_sha_verified": 16,
+              "typescript_check_passed": True,
+              "offline_validation_only": True,
+              "provider_compatibility_gaps": 8,
+              "provider_compatibility_gaps_resolved": 0
+          }
+
+          for field, expected in required_values.items():
+
+              actual = report.get(field)
+
+              if type(actual) is not type(expected):
+                  raise SystemExit(
+                      f"Invalid gate field type: {field}"
+                  )
+
+              if actual != expected:
+                  raise SystemExit(
+                      f"Final gate mismatch: {field}"
+                  )
+
+          blocked_flags = [
+              "all_cumulative_controls_executed_in_this_run",
+              "live_provider_verified",
+              "provider_compatibility_confirmed",
+              "runtime_authentication_integrated",
+              "authentication_granted",
+              "authorization_granted",
+              "protected_tools_enabled",
+              "account_access_enabled",
+              "administrative_access_enabled",
+              "token_issuance_enabled",
+              "production_authorization_granted",
+              "deployment_authorized",
+              "deployment_performed"
+          ]
+
+          for field in blocked_flags:
+
+              if report.get(field) is not False:
+
+                  raise SystemExit(
+                      f"Unsafe final gate flag: {field}"
+                  )
+
+          print("========================================")
+          print("WORKNELY UNIFIED PROVIDER SECURITY")
+          print("OFFLINE SECURITY GATE: PASSED")
+          print("========================================")
+          print("Historical controls not rerun: 120")
+          print("Regression tests: 240/240")
+          print("Provider Token Profile: 40/40")
+          print("Provider Compatibility: 40/40")
+          print("Executed tests: 320/320")
+          print("Cumulative controls: 440/440")
+          print("Security source SHA: 16/16")
+          print("Historical file integrity: 366/366")
+          print("Provider gaps resolved: 0/8")
+          print("Live Provider Verification: PENDING")
+          print("Production Authorization: NOT GRANTED")
+          print("Deployment: DISABLED")
+          print("========================================")
+          PY
+
+      # ======================================================
+      # 22. PUBLISH GITHUB ACTIONS SUCCESS SUMMARY
+      # ======================================================
+
+      - name: Publish verified security summary
+
+        if: ${{ success() }}
+
+        run: |
+          set -euo pipefail
+
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          # Worknely MCP Unified Provider Security
+
+          ## Offline Security Gate — PASSED
+
+          | Security Control | Result |
+          |---|---:|
+          | Historical baseline | 360 |
+          | Historical controls not rerun | 120 |
+          | Regression tests passed | 240/240 |
+          | Provider Token Profile tests | 40/40 |
+          | Provider Compatibility tests | 40/40 |
+          | Newly added tests passed | 80/80 |
+          | Executed tests passed | 320/320 |
+          | Cumulative controls accounted for | 440/440 |
+          | Failed tests | 0 |
+          | Skipped tests | 0 |
+          | Security source SHA verification | 16/16 |
+          | Historical repository integrity | 366/366 |
+          | Total repository files | 371 |
+          | TypeScript check | PASSED |
+          | Provider compatibility gaps resolved | 0/8 |
+
+          ### Accounting
+
+          120 previously validated historical controls
+          + 240 rerun regression tests
+          + 80 new provider tests
+          = 440 cumulative controls.
+
+          Only 320 tests were executed in this workflow.
+
+          ### Production Restrictions
+
+          - Live Provider Verification: PENDING
+          - Provider Compatibility Confirmed: NO
+          - Runtime Authentication Integration: DISABLED
+          - Authentication Granted: NO
+          - Authorization Granted: NO
+          - Protected Tools: DISABLED
+          - Production Authorization: NOT GRANTED
+          - Deployment: DISABLED
+
+          Offline validation is not production authorization.
+          SUMMARY
+
+      # ======================================================
+      # 23. PUBLISH FAILURE SUMMARY
+      # ======================================================
+
+      - name: Publish fail-closed security summary
+
+        if: ${{ failure() }}
+
+        run: |
+          set -euo pipefail
+
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          # Worknely MCP Unified Provider Security
+
+          ## Offline Security Gate — FAILED
+
+          One or more mandatory validation steps failed.
+
+          The cumulative 440-control target is not confirmed.
+
+          Review the failed workflow step and available
+          security report artifacts.
+
+          - Production Authorization: NOT GRANTED
+          - Deployment: DISABLED
+          - Live Provider Verification: NOT CONFIRMED
+
+          No production approval is granted by this workflow.
+          SUMMARY
+
+      # ======================================================
+      # 24. UPLOAD SECURITY EVIDENCE ARTIFACTS
+      # ======================================================
+
+      - name: Upload provider security validation evidence
+
+        if: ${{ always() }}
+
+        uses: actions/upload-artifact@v4
+
+        with:
+          name: worknely-mcp-provider-security-${{ github.run_id }}-${{ github.run_attempt }}
+
+          path: worknely-provider-security-reports/
+
+          if-no-files-found: warn
+
+          retention-days: 30
+
+# ============================================================
+# END - UNIFIED PROVIDER SECURITY VALIDATION V1.0.0
+#
+# Historical baseline: 360.
+# Historical controls not rerun: 120.
+# Regression tests: 240.
+# New provider tests: 80.
+# Expected executed tests: 320.
+# Cumulative security target: 440.
+#
+# Historical Git baseline: 366 files.
+# Approved provider source files: 4.
+# Approved new workflow files: 1.
+# Expected repository files: 371.
+#
+# Security source SHA verification: 16 files.
+# Exact Provider Token Profile inventory: PTP-01 through PTP-40.
+# Exact Provider Compatibility inventory: PCP-01 through PCP-40.
+#
+# No Supabase credentials.
+# No production access tokens.
+# No environment secrets supplied to test commands.
+# No Supabase configuration changes.
+# No database migrations.
+# No token issuance.
+# No runtime authentication integration.
+# No deployment jobs.
+#
+# Production Authorization: NOT GRANTED
+# ============================================================
